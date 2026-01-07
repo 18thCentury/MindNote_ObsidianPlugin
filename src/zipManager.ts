@@ -46,27 +46,23 @@ export class ZipManager {
         const zip = new JSZip();
         const folderPath = normalizePath(sourceFolderName);
 
-        const addFolderToZip = async (currentPath: string, zipRef: JSZip) => {
+        const addFolderToZip = async (currentPath: string) => {
             const files = await this.vault.adapter.list(currentPath);
 
             for (const file of files.files) {
                 const relativePath = file.substring(folderPath.length + 1);
                 const content = await this.vault.adapter.readBinary(file);
-                zipRef.file(relativePath, content);
+                zip.file(relativePath, content);
             }
 
             for (const folder of files.folders) {
                 const relativePath = folder.substring(folderPath.length + 1);
                 if (relativePath === ".session_trash") continue;
-
-                const subZip = zipRef.folder(relativePath);
-                if (subZip) {
-                    await addFolderToZip(folder, subZip);
-                }
+                await addFolderToZip(folder);
             }
         };
 
-        await addFolderToZip(folderPath, zip);
+        await addFolderToZip(folderPath);
         const content = (await zip.generateAsync({ type: "uint8array" })).buffer as ArrayBuffer;
         await this.vault.modifyBinary(zippedFile, content);
     }

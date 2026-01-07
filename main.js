@@ -5382,23 +5382,20 @@ var ZipManager = class {
   async compressFromFolder(zippedFile, sourceFolderName) {
     const zip = new import_jszip.default();
     const folderPath = (0, import_obsidian.normalizePath)(sourceFolderName);
-    const addFolderToZip = async (currentPath, zipRef) => {
+    const addFolderToZip = async (currentPath) => {
       const files = await this.vault.adapter.list(currentPath);
       for (const file of files.files) {
         const relativePath = file.substring(folderPath.length + 1);
         const content2 = await this.vault.adapter.readBinary(file);
-        zipRef.file(relativePath, content2);
+        zip.file(relativePath, content2);
       }
       for (const folder of files.folders) {
         const relativePath = folder.substring(folderPath.length + 1);
         if (relativePath === ".session_trash") continue;
-        const subZip = zipRef.folder(relativePath);
-        if (subZip) {
-          await addFolderToZip(folder, subZip);
-        }
+        await addFolderToZip(folder);
       }
     };
-    await addFolderToZip(folderPath, zip);
+    await addFolderToZip(folderPath);
     const content = (await zip.generateAsync({ type: "uint8array" })).buffer;
     await this.vault.modifyBinary(zippedFile, content);
   }
@@ -5583,7 +5580,6 @@ var MindmapView = class extends import_obsidian2.ItemView {
         this.saveData();
       });
       const onSelect = (node) => {
-        console.log("[Mindmap] onSelect data:", node);
         if (node) {
           this.openNodeFile(node.id, node.topic);
         }
@@ -5665,13 +5661,8 @@ var MindmapView = class extends import_obsidian2.ItemView {
     if (!nodeId) return;
     const mdFolder = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md`);
     const idPath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${nodeId}.md`);
-    const folders = mdFolder.split("/");
-    let currentPath = "";
-    for (const folder of folders) {
-      currentPath = currentPath ? `${currentPath}/${folder}` : folder;
-      if (!await this.app.vault.adapter.exists(currentPath)) {
-        await this.app.vault.createFolder(currentPath);
-      }
+    if (!await this.app.vault.adapter.exists(mdFolder)) {
+      await this.app.vault.createFolder(mdFolder);
     }
     const trashPath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/.session_trash/${nodeId}.md`);
     if (!await this.app.vault.adapter.exists(idPath)) {
@@ -5698,14 +5689,11 @@ var MindmapView = class extends import_obsidian2.ItemView {
     }
   }
   async openNodeFile(nodeId, topic) {
-    console.log("[Mindmap] openNodeFile called for:", nodeId, topic);
     if (!nodeId) return;
     await this.ensureFileExists(nodeId, topic);
     const filePath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${nodeId}.md`);
-    console.log("[Mindmap] Searching for file at:", filePath);
     const file = this.app.vault.getAbstractFileByPath(filePath);
     if (file instanceof import_obsidian2.TFile) {
-      console.log("[Mindmap] File found, opening...");
       let targetLeaf = null;
       this.app.workspace.iterateAllLeaves((leaf) => {
         if (leaf.isMindmapEditor) {
@@ -5713,7 +5701,6 @@ var MindmapView = class extends import_obsidian2.ItemView {
         }
       });
       if (!targetLeaf) {
-        console.log("[Mindmap] Creating new editor leaf");
         targetLeaf = this.app.workspace.getLeaf("split", "vertical");
         targetLeaf.isMindmapEditor = true;
       }

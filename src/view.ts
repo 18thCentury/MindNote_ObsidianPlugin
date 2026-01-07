@@ -220,7 +220,6 @@ export class MindmapView extends ItemView {
 
             // Selection events as backup to DOM listener
             const onSelect = (node: any) => {
-                console.log("[Mindmap] onSelect data:", node);
                 if (node) {
                     this.openNodeFile(node.id, node.topic);
                 }
@@ -323,14 +322,9 @@ export class MindmapView extends ItemView {
         const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
         const idPath = normalizePath(`${mdFolder}/${nodeId}.md`);
 
-        // Create directory structure
-        const folders = mdFolder.split('/');
-        let currentPath = "";
-        for (const folder of folders) {
-            currentPath = currentPath ? `${currentPath}/${folder}` : folder;
-            if (!await this.app.vault.adapter.exists(currentPath)) {
-                await this.app.vault.createFolder(currentPath);
-            }
+        // Ensure md folder exists
+        if (!await this.app.vault.adapter.exists(mdFolder)) {
+            await this.app.vault.createFolder(mdFolder);
         }
 
         const trashPath = normalizePath(`${this.tempFolderPath}/.session_trash/${nodeId}.md`);
@@ -362,17 +356,13 @@ export class MindmapView extends ItemView {
     }
 
     async openNodeFile(nodeId: string, topic: string) {
-        console.log("[Mindmap] openNodeFile called for:", nodeId, topic);
         if (!nodeId) return;
 
         await this.ensureFileExists(nodeId, topic);
 
         const filePath = normalizePath(`${this.tempFolderPath}/md/${nodeId}.md`);
-        console.log("[Mindmap] Searching for file at:", filePath);
-
         const file = this.app.vault.getAbstractFileByPath(filePath);
         if (file instanceof TFile) {
-            console.log("[Mindmap] File found, opening...");
             let targetLeaf: WorkspaceLeaf | null = null;
             this.app.workspace.iterateAllLeaves(leaf => {
                 if ((leaf as any).isMindmapEditor) {
@@ -381,7 +371,6 @@ export class MindmapView extends ItemView {
             });
 
             if (!targetLeaf) {
-                console.log("[Mindmap] Creating new editor leaf");
                 targetLeaf = this.app.workspace.getLeaf('split', 'vertical');
                 (targetLeaf as any).isMindmapEditor = true;
             }
