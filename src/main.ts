@@ -13,6 +13,7 @@ export interface CompressedMindmapSettings {
     topicPadding: number;   // --topic-padding
     nodeRadius: number;     // --main-radius
     rootRadius: number;     // --root-radius
+    lineWidth: number;      // stroke-width of lines
 }
 
 const DEFAULT_SETTINGS: CompressedMindmapSettings = {
@@ -25,6 +26,7 @@ const DEFAULT_SETTINGS: CompressedMindmapSettings = {
     topicPadding: 10,
     nodeRadius: 3,
     rootRadius: 5,
+    lineWidth: 2,
 }
 
 export default class CompressedMindmapPlugin extends Plugin {
@@ -196,8 +198,8 @@ class CompressedMindmapSettingTab extends PluginSettingTab {
             .setName('Default Direction')
             .setDesc('How the mindmap expands from the root node')
             .addDropdown(dropdown => dropdown
-                .addOption("0", "Right")
-                .addOption("1", "Left")
+                .addOption("0", "Left")
+                .addOption("1", "Right")
                 .addOption("2", "Both Sides")
                 .setValue(String(this.plugin.settings.direction))
                 .onChange(async (value) => {
@@ -281,6 +283,17 @@ class CompressedMindmapSettingTab extends PluginSettingTab {
                 .setValue(String(this.plugin.settings.rootRadius))
                 .onChange(async (value) => {
                     this.plugin.settings.rootRadius = Number(value) || 5;
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(containerEl)
+            .setName('Line Width')
+            .setDesc('Thickness of the lines connecting nodes')
+            .addText(text => text
+                .setPlaceholder('2')
+                .setValue(String(this.plugin.settings.lineWidth))
+                .onChange(async (value) => {
+                    this.plugin.settings.lineWidth = Number(value) || 2;
                     await this.plugin.saveSettings();
                 }));
     }

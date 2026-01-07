@@ -5412,6 +5412,9 @@ var ZipManager = class {
 
 // src/view.ts
 var VIEW_TYPE_MINDMAP = "compressed-mindmap-view";
+function sanitizeFileName(name) {
+  return name.replace(/[\\/:*?"<>|]/g, "-").trim();
+}
 var MindmapView = class extends import_obsidian2.ItemView {
   constructor(leaf, settings) {
     super(leaf);
@@ -5427,12 +5430,19 @@ var MindmapView = class extends import_obsidian2.ItemView {
     this.settings = settings;
   }
   updateSettings(settings) {
+    const oldDirection = this.settings.direction;
+    const oldTheme = this.settings.theme;
     this.settings = settings;
     if (this.mindmap) {
-      const data = this.mindmap.getData();
-      this.initMindmap(data).catch((e) => {
-        console.error("Failed to re-init mindmap:", e);
-      });
+      const customTheme = this.getCustomTheme();
+      this.mindmap.changeTheme(customTheme);
+      this.updateLineWidthStyles();
+      if (oldDirection !== this.settings.direction) {
+        if (this.settings.direction === 0) this.mindmap.initLeft();
+        else if (this.settings.direction === 1) this.mindmap.initRight();
+        else this.mindmap.initSide();
+      }
+      console.log("[Mindmap] Settings updated incrementally.");
     }
   }
   getViewType() {
@@ -5447,18 +5457,31 @@ var MindmapView = class extends import_obsidian2.ItemView {
     mindmapEl.style.width = "100%";
     mindmapEl.style.height = "100%";
     this.contentEl.addEventListener("click", (e) => {
+      var _a, _b;
       const target = e.target;
-      const nodeEl = target.closest("me-tpc");
-      if (nodeEl) {
-        const topic = nodeEl.innerText.trim();
-        console.log("DOM Selection Fallback - Topic:", topic);
+      console.log("[Mindmap] DOM Click on:", target.tagName, target.className);
+      const tpcEl = target.closest("me-tpc");
+      if (tpcEl) {
+        console.log("[Mindmap] Topic element detected");
+        const nodeId = ((_a = tpcEl.closest("me-node")) == null ? void 0 : _a.getAttribute("data-nodeid")) || ((_b = tpcEl.parentElement) == null ? void 0 : _b.getAttribute("data-nodeid"));
+        console.log("[Mindmap] Resolved nodeId:", nodeId);
+        if (nodeId && this.mindmap) {
+          const node = this.mindmap.getNodeById(nodeId);
+          if (node) {
+            console.log("[Mindmap] Found node object by ID:", node.id);
+            this.openNodeFile(node);
+            return;
+          }
+        }
+        const topic = tpcEl.innerText.trim();
+        console.log("[Mindmap] ID lookup failed, falling back to topic:", topic);
         if (topic) {
           this.openNodeFile(topic);
         }
       } else {
         const isBackground = target.tagName === "ME-NODES" || target.tagName === "SVG" || target.classList.contains("mindmap-container");
         if (isBackground) {
-          console.log("DOM Unselection Fallback");
+          console.log("[Mindmap] Background clicked, closing file");
           this.closeNodeFile();
         }
       }
@@ -5477,20 +5500,25 @@ var MindmapView = class extends import_obsidian2.ItemView {
     } else {
       data = B.new("New Mindmap");
     }
-    if (data.nodeData && data.nodeData.topic) {
-      await this.ensureFileExists(data.nodeData.topic);
+    const bootstrap = async (node) => {
+      if (!node.fileName && node.topic) {
+        node.fileName = await this.generateUniqueFileName(node.topic);
+      }
+      if (node.children) {
+        for (const child of node.children) {
+          await bootstrap(child);
+        }
+      }
+    };
+    await bootstrap(data.nodeData);
+    if (data.nodeData) {
+      await this.ensureFileExists(data.nodeData);
     }
     await this.initMindmap(data);
   }
-  async initMindmap(data) {
-    const mindmapEl = this.contentEl.querySelector("#map");
-    if (!mindmapEl) return;
-    if (this.mindmap) {
-      mindmapEl.empty();
-    }
-    console.log("[Mindmap] Initializing MindElixir with settings:", this.settings);
+  getCustomTheme() {
     const baseTheme = this.settings.theme === "dark" ? B.DARK_THEME : B.THEME;
-    const customTheme = {
+    return {
       ...baseTheme,
       type: this.settings.theme === "dark" ? "dark" : "light",
       name: (baseTheme == null ? void 0 : baseTheme.name) || "Custom",
@@ -5503,9 +5531,40 @@ var MindmapView = class extends import_obsidian2.ItemView {
         "--main-gap-y": `${this.settings.mainVerticalGap}px`,
         "--topic-padding": `${this.settings.topicPadding}px`,
         "--main-radius": `${this.settings.nodeRadius}px`,
-        "--root-radius": `${this.settings.rootRadius}px`
+        "--root-radius": `${this.settings.rootRadius}px`,
+        "--line-width": `${this.settings.lineWidth}px`
       }
     };
+  }
+  updateLineWidthStyles() {
+    const styleId = "mind-elixir-overrides";
+    let styleEl = document.getElementById(styleId);
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = `
+            .map-container .lines path,
+            .map-container .subLines path {
+                stroke-width: var(--line-width) !important;
+            }
+        `;
+  }
+  async initMindmap(data) {
+    const mindmapEl = this.contentEl.querySelector("#map");
+    if (!mindmapEl) return;
+    if (this.mindmap) {
+      try {
+        this.mindmap.destroy();
+      } catch (e) {
+        console.warn("Error destroying previous mindmap instance:", e);
+      }
+      mindmapEl.empty();
+    }
+    console.log("[Mindmap] Initializing MindElixir with settings:", this.settings);
+    const customTheme = this.getCustomTheme();
+    this.updateLineWidthStyles();
     console.log("[Mindmap] Custom theme:", customTheme);
     const options = {
       el: mindmapEl,
@@ -5527,8 +5586,9 @@ var MindmapView = class extends import_obsidian2.ItemView {
         this.saveData();
       });
       const onSelect = (node) => {
-        if (node && node.topic) {
-          this.openNodeFile(node.topic);
+        console.log("[Mindmap] onSelect data:", node);
+        if (node) {
+          this.openNodeFile(node);
         }
       };
       const onUnselect = () => {
@@ -5550,12 +5610,25 @@ var MindmapView = class extends import_obsidian2.ItemView {
   async saveData() {
     if (!this.mnFile || !this.mindmap) return;
     const data = this.mindmap.getData();
+    delete data.theme;
+    delete data.direction;
     const mapJsonPath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/map.json`);
     if (!await this.app.vault.adapter.exists(this.tempFolderPath)) {
       await this.app.vault.createFolder(this.tempFolderPath);
     }
     await this.app.vault.adapter.write(mapJsonPath, JSON.stringify(data, null, 2));
     await this.zipManager.compressFromFolder(this.mnFile, this.tempFolderPath);
+  }
+  async generateUniqueFileName(topic, excludeId) {
+    const baseName = sanitizeFileName(topic) || "Untitled";
+    let fileName = `${baseName}.md`;
+    let counter = 1;
+    const mdFolder = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md`);
+    while (await this.app.vault.adapter.exists((0, import_obsidian2.normalizePath)(`${mdFolder}/${fileName}`))) {
+      fileName = `${baseName} (${counter}).md`;
+      counter++;
+    }
+    return fileName;
   }
   async handleOperation(operation) {
     if (!operation || !operation.obj) return;
@@ -5566,35 +5639,51 @@ var MindmapView = class extends import_obsidian2.ItemView {
     if (name === "finishEdit") {
       if (!node || !node.topic) return;
       if (origin && origin !== node.topic) {
-        const oldPath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${origin}.md`);
-        const newPath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${node.topic}.md`);
-        const oldFile = this.app.vault.getAbstractFileByPath(oldPath);
-        if (oldFile instanceof import_obsidian2.TFile) {
-          await this.app.vault.rename(oldFile, newPath);
-        } else {
-          await this.ensureFileExists(node.topic);
+        const oldFileName = node.fileName;
+        const newFileName = await this.generateUniqueFileName(node.topic);
+        if (oldFileName && oldFileName !== newFileName) {
+          const oldPath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${oldFileName}`);
+          const newPath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${newFileName}`);
+          const oldFile = this.app.vault.getAbstractFileByPath(oldPath);
+          if (oldFile instanceof import_obsidian2.TFile) {
+            try {
+              await this.app.vault.rename(oldFile, newPath);
+              node.fileName = newFileName;
+            } catch (e) {
+              console.warn("Failed to rename file, keeping old name:", e);
+            }
+          } else {
+            node.fileName = newFileName;
+            await this.ensureFileExists(node);
+          }
         }
       } else {
-        await this.ensureFileExists(node.topic);
+        await this.ensureFileExists(node);
       }
-      await this.openNodeFile(node.topic);
+      await this.openNodeFile(node);
     } else if (name === "removeNode") {
-      if (!node || !node.topic) return;
-      const filePath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${node.topic}.md`);
+      if (!node || !node.fileName) return;
+      const filePath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${node.fileName}`);
       const file = this.app.vault.getAbstractFileByPath(filePath);
       if (file instanceof import_obsidian2.TFile) {
         await this.app.vault.trash(file, true);
       }
     } else if (name === "addChild" || name === "insertSibling" || name === "insertParent") {
       if (node && node.topic) {
-        await this.ensureFileExists(node.topic);
+        if (!node.fileName) {
+          node.fileName = await this.generateUniqueFileName(node.topic);
+        }
+        await this.ensureFileExists(node);
       }
     }
   }
-  async ensureFileExists(nodeTitle) {
-    if (!nodeTitle) return;
+  async ensureFileExists(node) {
+    if (!node || !node.topic) return;
+    if (!node.fileName) {
+      node.fileName = await this.generateUniqueFileName(node.topic);
+    }
     const mdFolder = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md`);
-    const filePath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${nodeTitle}.md`);
+    const filePath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${node.fileName}`);
     const folders = mdFolder.split("/");
     let currentPath = "";
     for (const folder of folders) {
@@ -5605,7 +5694,7 @@ var MindmapView = class extends import_obsidian2.ItemView {
     }
     if (!await this.app.vault.adapter.exists(filePath)) {
       try {
-        await this.app.vault.create(filePath, `# ${nodeTitle}
+        await this.app.vault.create(filePath, `# ${node.topic}
 
 `);
       } catch (e) {
@@ -5613,13 +5702,32 @@ var MindmapView = class extends import_obsidian2.ItemView {
       }
     }
   }
-  async openNodeFile(nodeTitle) {
-    if (!nodeTitle) return;
-    const mdFolder = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md`);
-    const filePath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${nodeTitle}.md`);
-    await this.ensureFileExists(nodeTitle);
+  async openNodeFile(node) {
+    console.log("[Mindmap] openNodeFile triggered for:", node);
+    if (!node) return;
+    let nodeObj = node;
+    let topic = "";
+    let fileName = "";
+    if (typeof node === "string") {
+      topic = node;
+      fileName = `${sanitizeFileName(node)}.md`;
+      nodeObj = { topic, fileName };
+      console.log("[Mindmap] Processing as string input:", fileName);
+    } else {
+      topic = node.topic;
+      fileName = node.fileName || `${sanitizeFileName(topic)}.md`;
+      nodeObj = node;
+      if (!nodeObj.fileName) nodeObj.fileName = fileName;
+      console.log("[Mindmap] Processing as node object:", fileName);
+    }
+    if (!topic) return;
+    await this.ensureFileExists(nodeObj);
+    fileName = nodeObj.fileName || fileName;
+    const filePath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${fileName}`);
+    console.log("[Mindmap] Final file path:", filePath);
     const file = this.app.vault.getAbstractFileByPath(filePath);
     if (file instanceof import_obsidian2.TFile) {
+      console.log("[Mindmap] File confirmed! Showing in workspace.");
       let targetLeaf = null;
       this.app.workspace.iterateAllLeaves((leaf) => {
         if (leaf.isMindmapEditor) {
@@ -5634,6 +5742,15 @@ var MindmapView = class extends import_obsidian2.ItemView {
       if (this.mdLeaf) {
         await this.mdLeaf.openFile(file);
         this.app.workspace.revealLeaf(this.mdLeaf);
+      }
+    } else {
+      console.error("[Mindmap] FAILED: File does not exist at path:", filePath);
+      const fallbackPath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${sanitizeFileName(topic)}.md`);
+      if (fallbackPath !== filePath) {
+        console.log("[Mindmap] Trying fallback path:", fallbackPath);
+        const fallbackFile = this.app.vault.getAbstractFileByPath(fallbackPath);
+        if (fallbackFile instanceof import_obsidian2.TFile) {
+        }
       }
     }
   }
@@ -5660,7 +5777,8 @@ var DEFAULT_SETTINGS = {
   mainVerticalGap: 15,
   topicPadding: 10,
   nodeRadius: 3,
-  rootRadius: 5
+  rootRadius: 5,
+  lineWidth: 2
 };
 var CompressedMindmapPlugin = class extends import_obsidian3.Plugin {
   constructor() {
@@ -5786,7 +5904,7 @@ var CompressedMindmapSettingTab = class extends import_obsidian3.PluginSettingTa
       this.plugin.settings.theme = value;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Default Direction").setDesc("How the mindmap expands from the root node").addDropdown((dropdown) => dropdown.addOption("0", "Right").addOption("1", "Left").addOption("2", "Both Sides").setValue(String(this.plugin.settings.direction)).onChange(async (value) => {
+    new import_obsidian3.Setting(containerEl).setName("Default Direction").setDesc("How the mindmap expands from the root node").addDropdown((dropdown) => dropdown.addOption("0", "Left").addOption("1", "Right").addOption("2", "Both Sides").setValue(String(this.plugin.settings.direction)).onChange(async (value) => {
       this.plugin.settings.direction = Number(value);
       await this.plugin.saveSettings();
     }));
@@ -5817,6 +5935,10 @@ var CompressedMindmapSettingTab = class extends import_obsidian3.PluginSettingTa
     }));
     new import_obsidian3.Setting(containerEl).setName("Root Node Radius").setDesc("Border radius for root node (--root-radius)").addText((text) => text.setPlaceholder("5").setValue(String(this.plugin.settings.rootRadius)).onChange(async (value) => {
       this.plugin.settings.rootRadius = Number(value) || 5;
+      await this.plugin.saveSettings();
+    }));
+    new import_obsidian3.Setting(containerEl).setName("Line Width").setDesc("Thickness of the lines connecting nodes").addText((text) => text.setPlaceholder("2").setValue(String(this.plugin.settings.lineWidth)).onChange(async (value) => {
+      this.plugin.settings.lineWidth = Number(value) || 2;
       await this.plugin.saveSettings();
     }));
   }
