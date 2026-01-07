@@ -1,4 +1,4 @@
-import { ItemView, WorkspaceLeaf, TFile, TFolder, normalizePath, Notice } from "obsidian";
+import { FileView, WorkspaceLeaf, TFile, TFolder, normalizePath, Notice } from "obsidian";
 import MindElixir, { Options } from "mind-elixir";
 import { ZipManager } from "./zipManager";
 import { CompressedMindmapSettings } from "./main";
@@ -9,7 +9,7 @@ function sanitizeFileName(name: string): string {
     return name.replace(/[\\/:*?"<>|]/g, '-').trim();
 }
 
-export class MindmapView extends ItemView {
+export class MindmapView extends FileView {
     mindmap: any;
     mnFile: TFile | null = null;
     tempFolderPath: string = "";
@@ -51,7 +51,11 @@ export class MindmapView extends ItemView {
     }
 
     getDisplayText() {
-        return this.mnFile ? this.mnFile.basename : "Mindmap";
+        return this.file ? this.file.basename : "Mindmap";
+    }
+
+    canAcceptExtension(extension: string) {
+        return extension === "mn";
     }
 
     async onOpen() {
@@ -62,7 +66,7 @@ export class MindmapView extends ItemView {
         // Relying on MindElixir events for all interactions.
     }
 
-    async setFile(file: TFile) {
+    async onLoadFile(file: TFile) {
         this.mnFile = file;
         this.tempFolderPath = normalizePath(`${file.parent?.path}/${file.basename}.mn_data`);
 
@@ -99,6 +103,9 @@ export class MindmapView extends ItemView {
 
         await this.initMindmap(data);
     }
+
+
+    // Removed setFile as onLoadFile takes over
 
     getCustomTheme() {
         const baseTheme = this.settings.theme === "dark"
@@ -194,7 +201,7 @@ export class MindmapView extends ItemView {
             setup("selectNodes", selectHandler);
 
             const unselectHandler = () => {
-                this.closeNodeFile();
+                // Do nothing on unselect to avoid flashing
             };
 
             setup("unselectNode", unselectHandler);
@@ -333,8 +340,16 @@ export class MindmapView extends ItemView {
 
             this.mdLeaf = targetLeaf;
             if (this.mdLeaf) {
-                await this.mdLeaf.openFile(file);
+                // Prevent flashing: only open if the file is different
+                const currentView = this.mdLeaf.view;
+                if ((currentView as any).file?.path !== file.path) {
+                    await this.mdLeaf.openFile(file, { active: false });
+                }
+
                 this.app.workspace.revealLeaf(this.mdLeaf);
+
+                // Ensure focus stays on the mindmap
+                this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
             }
         }
     }
@@ -348,15 +363,35 @@ export class MindmapView extends ItemView {
         this.mdLeaf = null;
     }
 
-    async onClose() {
+    async onUnloadFile(file: TFile) {
+        await this.closeNodeFile();
         if (this.tempFolderPath) {
-            const trashPath = normalizePath(`${this.tempFolderPath}/.session_trash`);
-            if (await this.app.vault.adapter.exists(trashPath)) {
-                await this.app.vault.adapter.rmdir(trashPath, true);
-            }
+            await this.cleanupTempFolder(this.tempFolderPath);
+            this.tempFolderPath = "";
+        }
+    }
+
+    async onClose() {
+        await this.closeNodeFile();
+        if (this.tempFolderPath) {
+            await this.cleanupTempFolder(this.tempFolderPath);
         }
         if (this.mindmap) {
             this.mindmap.destroy();
+        }
+    }
+
+    private async cleanupTempFolder(path: string) {
+        try {
+            if (await this.app.vault.adapter.exists(path)) {
+                // Ensure we only delete folders that look like our temp folders
+                if (path.endsWith('.mn_data')) {
+                    await this.app.vault.adapter.rmdir(path, true);
+                    console.log("[Mindmap] Cleaned up temp folder:", path);
+                }
+            }
+        } catch (e) {
+            console.error("[Mindmap] Failed to cleanup temp folder:", path, e);
         }
     }
 }

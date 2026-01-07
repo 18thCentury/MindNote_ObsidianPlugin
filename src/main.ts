@@ -123,7 +123,7 @@ export default class CompressedMindmapPlugin extends Plugin {
 
         if (leaf && leaf.view instanceof MindmapView) {
             workspace.revealLeaf(leaf);
-            await leaf.view.setFile(file);
+            await leaf.openFile(file);
         }
     }
 

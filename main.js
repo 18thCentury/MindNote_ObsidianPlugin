@@ -5413,7 +5413,7 @@ var VIEW_TYPE_MINDMAP = "compressed-mindmap-view";
 function sanitizeFileName(name) {
   return name.replace(/[\\/:*?"<>|]/g, "-").trim();
 }
-var MindmapView = class extends import_obsidian2.ItemView {
+var MindmapView = class extends import_obsidian2.FileView {
   constructor(leaf, settings) {
     super(leaf);
     __publicField(this, "mindmap");
@@ -5446,7 +5446,10 @@ var MindmapView = class extends import_obsidian2.ItemView {
     return VIEW_TYPE_MINDMAP;
   }
   getDisplayText() {
-    return this.mnFile ? this.mnFile.basename : "Mindmap";
+    return this.file ? this.file.basename : "Mindmap";
+  }
+  canAcceptExtension(extension) {
+    return extension === "mn";
   }
   async onOpen() {
     this.contentEl.empty();
@@ -5454,7 +5457,7 @@ var MindmapView = class extends import_obsidian2.ItemView {
     mindmapEl.style.width = "100%";
     mindmapEl.style.height = "100%";
   }
-  async setFile(file) {
+  async onLoadFile(file) {
     var _a;
     this.mnFile = file;
     this.tempFolderPath = (0, import_obsidian2.normalizePath)(`${(_a = file.parent) == null ? void 0 : _a.path}/${file.basename}.mn_data`);
@@ -5485,6 +5488,7 @@ var MindmapView = class extends import_obsidian2.ItemView {
     }
     await this.initMindmap(data);
   }
+  // Removed setFile as onLoadFile takes over
   getCustomTheme() {
     const baseTheme = this.settings.theme === "dark" ? B.DARK_THEME : B.THEME;
     return {
@@ -5566,7 +5570,6 @@ var MindmapView = class extends import_obsidian2.ItemView {
       setup("selectNode", selectHandler);
       setup("selectNodes", selectHandler);
       const unselectHandler = () => {
-        this.closeNodeFile();
       };
       setup("unselectNode", unselectHandler);
       setup("unselectNodes", unselectHandler);
@@ -5661,6 +5664,7 @@ var MindmapView = class extends import_obsidian2.ItemView {
     }
   }
   async openNodeFile(nodeId, topic) {
+    var _a;
     if (!nodeId) return;
     await this.ensureFileExists(nodeId, topic);
     const filePath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${nodeId}.md`);
@@ -5678,8 +5682,12 @@ var MindmapView = class extends import_obsidian2.ItemView {
       }
       this.mdLeaf = targetLeaf;
       if (this.mdLeaf) {
-        await this.mdLeaf.openFile(file);
+        const currentView = this.mdLeaf.view;
+        if (((_a = currentView.file) == null ? void 0 : _a.path) !== file.path) {
+          await this.mdLeaf.openFile(file, { active: false });
+        }
         this.app.workspace.revealLeaf(this.mdLeaf);
+        this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
       }
     }
   }
@@ -5691,15 +5699,32 @@ var MindmapView = class extends import_obsidian2.ItemView {
     });
     this.mdLeaf = null;
   }
-  async onClose() {
+  async onUnloadFile(file) {
+    await this.closeNodeFile();
     if (this.tempFolderPath) {
-      const trashPath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/.session_trash`);
-      if (await this.app.vault.adapter.exists(trashPath)) {
-        await this.app.vault.adapter.rmdir(trashPath, true);
-      }
+      await this.cleanupTempFolder(this.tempFolderPath);
+      this.tempFolderPath = "";
+    }
+  }
+  async onClose() {
+    await this.closeNodeFile();
+    if (this.tempFolderPath) {
+      await this.cleanupTempFolder(this.tempFolderPath);
     }
     if (this.mindmap) {
       this.mindmap.destroy();
+    }
+  }
+  async cleanupTempFolder(path) {
+    try {
+      if (await this.app.vault.adapter.exists(path)) {
+        if (path.endsWith(".mn_data")) {
+          await this.app.vault.adapter.rmdir(path, true);
+          console.log("[Mindmap] Cleaned up temp folder:", path);
+        }
+      }
+    } catch (e) {
+      console.error("[Mindmap] Failed to cleanup temp folder:", path, e);
     }
   }
 };
@@ -5794,7 +5819,7 @@ var CompressedMindmapPlugin = class extends import_obsidian3.Plugin {
     }
     if (leaf && leaf.view instanceof MindmapView) {
       workspace.revealLeaf(leaf);
-      await leaf.view.setFile(file);
+      await leaf.openFile(file);
     }
   }
   onunload() {
