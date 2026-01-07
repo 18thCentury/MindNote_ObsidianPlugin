@@ -66,16 +66,22 @@ export class MindmapView extends ItemView {
             const target = e.target as HTMLElement;
             const tpcEl = target.closest('me-tpc');
 
+            console.log("[Mindmap] DOM Click on:", target.tagName, target.className);
+
             if (tpcEl) {
-                const nodeId = tpcEl.closest('me-node')?.getAttribute('data-nodeid') ||
+                console.log("[Mindmap] Topic element detected:", tpcEl.tagName);
+                // Aggressive ID lookup: check the tpc element itself first!
+                const nodeId = tpcEl.getAttribute('data-nodeid') ||
+                    tpcEl.closest('me-node')?.getAttribute('data-nodeid') ||
                     tpcEl.parentElement?.getAttribute('data-nodeid');
 
-                if (nodeId && this.mindmap) {
-                    const node = this.mindmap.getNodeById(nodeId);
-                    if (node) {
-                        this.openNodeFile(node);
-                        return;
-                    }
+                console.log("[Mindmap] Resolved ID for click:", nodeId);
+
+                if (nodeId) {
+                    this.openNodeFile(nodeId, tpcEl.textContent || "");
+                    return;
+                } else {
+                    console.warn("[Mindmap] Could not find data-nodeid on topic or parents");
                 }
             } else {
                 const isBackground = target.tagName === 'ME-NODES' || target.tagName === 'SVG' || target.classList.contains('mindmap-container');
@@ -104,7 +110,7 @@ export class MindmapView extends ItemView {
         // Bootstrap IDs: Just ensure they exist and handle migration
         const bootstrap = async (node: any) => {
             if (node.id) {
-                await this.ensureFileExists(node);
+                await this.ensureFileExists(node.id, node.topic);
             }
             if (node.children) {
                 for (const child of node.children) {
@@ -118,7 +124,7 @@ export class MindmapView extends ItemView {
 
         // Ensure root node file exists
         if (data.nodeData) {
-            await this.ensureFileExists(data.nodeData);
+            await this.ensureFileExists(data.nodeData.id, data.nodeData.topic);
         }
 
         await this.initMindmap(data);
@@ -195,7 +201,8 @@ export class MindmapView extends ItemView {
             contextMenu: true,
             toolBar: true,
             keypress: true,
-            theme: customTheme,
+            theme: this.getCustomTheme(),
+            allowUndo: true,
         };
 
         try {
@@ -203,6 +210,7 @@ export class MindmapView extends ItemView {
             this.mindmap.init(data);
 
             this.mindmap.bus.addListener("operation", (operation: any) => {
+                console.log("[Mindmap] Operation bus received:", operation.name, operation);
                 this.handleOperation(operation).catch(e => {
                     new Notice("Error handling operation: " + e);
                     console.error("Operation Error:", e);
@@ -214,7 +222,7 @@ export class MindmapView extends ItemView {
             const onSelect = (node: any) => {
                 console.log("[Mindmap] onSelect data:", node);
                 if (node) {
-                    this.openNodeFile(node);
+                    this.openNodeFile(node.id, node.topic);
                 }
             };
             const onUnselect = () => {
@@ -261,25 +269,59 @@ export class MindmapView extends ItemView {
         const node = obj;
 
         if (name === "finishEdit") {
-            await this.openNodeFile(node);
+            await this.openNodeFile(node.id, node.topic);
         } else if (name === "removeNode") {
-            const filePath = normalizePath(`${this.tempFolderPath}/md/${node.id}.md`);
-            const file = this.app.vault.getAbstractFileByPath(filePath);
-            if (file instanceof TFile) {
-                await this.app.vault.trash(file, true);
-            }
+            await this.moveNodeFilesToTrashRecursive(node);
         } else if (name === "addChild" || name === "insertSibling" || name === "insertParent") {
             if (node && node.id) {
-                await this.ensureFileExists(node);
+                await this.ensureFileExists(node.id, node.topic);
             }
         }
     }
 
-    async ensureFileExists(node: any) {
-        if (!node || !node.id) return;
+    async moveNodeFilesToTrashRecursive(node: any) {
+        if (!node || !node.id) {
+            console.warn("[Mindmap] Skipping trash move for node without ID:", node);
+            return;
+        }
 
         const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
-        const idPath = normalizePath(`${mdFolder}/${node.id}.md`);
+        const trashFolder = normalizePath(`${this.tempFolderPath}/.session_trash`);
+
+        console.log("[Mindmap] Trashing file for node:", node.id, node.topic);
+
+        if (!await this.app.vault.adapter.exists(trashFolder)) {
+            console.log("[Mindmap] Creating session trash folder");
+            await this.app.vault.createFolder(trashFolder);
+        }
+
+        const filePath = normalizePath(`${mdFolder}/${node.id}.md`);
+        const trashPath = normalizePath(`${trashFolder}/${node.id}.md`);
+
+        const file = this.app.vault.getAbstractFileByPath(filePath);
+        if (file instanceof TFile) {
+            console.log("[Mindmap] Moving file to trash:", filePath, "->", trashPath);
+            if (await this.app.vault.adapter.exists(trashPath)) {
+                await this.app.vault.adapter.remove(trashPath);
+            }
+            await this.app.vault.rename(file, trashPath);
+        } else {
+            console.log("[Mindmap] No physical file found for node ID:", node.id);
+        }
+
+        if (node.children && node.children.length > 0) {
+            console.log(`[Mindmap] Recursing into ${node.children.length} children of ${node.id}`);
+            for (const child of node.children) {
+                await this.moveNodeFilesToTrashRecursive(child);
+            }
+        }
+    }
+
+    async ensureFileExists(nodeId: string, topic: string) {
+        if (!nodeId) return;
+
+        const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
+        const idPath = normalizePath(`${mdFolder}/${nodeId}.md`);
 
         // Create directory structure
         const folders = mdFolder.split('/');
@@ -291,17 +333,27 @@ export class MindmapView extends ItemView {
             }
         }
 
+        const trashPath = normalizePath(`${this.tempFolderPath}/.session_trash/${nodeId}.md`);
+
         if (!await this.app.vault.adapter.exists(idPath)) {
-            // Migration check: check for topic-based filename
-            const topicPath = normalizePath(`${mdFolder}/${sanitizeFileName(node.topic)}.md`);
+            // Priority 1: Restore from session trash (Undo support)
+            const trashFile = this.app.vault.getAbstractFileByPath(trashPath);
+            if (trashFile instanceof TFile) {
+                console.log(`[Mindmap] Restoring ${nodeId}.md from session trash`);
+                await this.app.vault.rename(trashFile, idPath);
+                return;
+            }
+
+            // Priority 2: Migration check
+            const topicPath = normalizePath(`${mdFolder}/${sanitizeFileName(topic)}.md`);
             const topicFile = this.app.vault.getAbstractFileByPath(topicPath);
 
             if (topicFile instanceof TFile) {
-                console.log(`[Mindmap] Migrating ${topicFile.name} to ID-based: ${node.id}.md`);
+                console.log(`[Mindmap] Migrating ${topicFile.name} to ID-based: ${nodeId}.md`);
                 await this.app.vault.rename(topicFile, idPath);
             } else {
                 try {
-                    await this.app.vault.create(idPath, `# ${node.topic}\n\n`);
+                    await this.app.vault.create(idPath, `# ${topic}\n\n`);
                 } catch (e) {
                     console.warn("Failed to create file:", idPath);
                 }
@@ -309,15 +361,18 @@ export class MindmapView extends ItemView {
         }
     }
 
-    async openNodeFile(node: any) {
-        if (!node || !node.id) return;
+    async openNodeFile(nodeId: string, topic: string) {
+        console.log("[Mindmap] openNodeFile called for:", nodeId, topic);
+        if (!nodeId) return;
 
-        await this.ensureFileExists(node);
+        await this.ensureFileExists(nodeId, topic);
 
-        const filePath = normalizePath(`${this.tempFolderPath}/md/${node.id}.md`);
+        const filePath = normalizePath(`${this.tempFolderPath}/md/${nodeId}.md`);
+        console.log("[Mindmap] Searching for file at:", filePath);
+
         const file = this.app.vault.getAbstractFileByPath(filePath);
         if (file instanceof TFile) {
-            console.log("[Mindmap] File confirmed! Showing in workspace.");
+            console.log("[Mindmap] File found, opening...");
             let targetLeaf: WorkspaceLeaf | null = null;
             this.app.workspace.iterateAllLeaves(leaf => {
                 if ((leaf as any).isMindmapEditor) {
@@ -326,6 +381,7 @@ export class MindmapView extends ItemView {
             });
 
             if (!targetLeaf) {
+                console.log("[Mindmap] Creating new editor leaf");
                 targetLeaf = this.app.workspace.getLeaf('split', 'vertical');
                 (targetLeaf as any).isMindmapEditor = true;
             }
@@ -336,15 +392,7 @@ export class MindmapView extends ItemView {
                 this.app.workspace.revealLeaf(this.mdLeaf);
             }
         } else {
-            // Fallback: try topic name directly if ID-based lookup fails (maybe old file not yet migrated)
-            const fallbackPath = normalizePath(`${this.tempFolderPath}/md/${sanitizeFileName(node.topic)}.md`);
-            if (fallbackPath !== filePath) {
-                console.log("[Mindmap] ID-based file not found, trying topic fallback:", fallbackPath);
-                const fallbackFile = this.app.vault.getAbstractFileByPath(fallbackPath);
-                if (fallbackFile instanceof TFile) {
-                    await this.mdLeaf?.openFile(fallbackFile);
-                }
-            }
+            console.error("[Mindmap] File NOT found at path:", filePath);
         }
     }
 
@@ -358,6 +406,14 @@ export class MindmapView extends ItemView {
     }
 
     async onClose() {
-        // Cleanup if needed
+        if (this.tempFolderPath) {
+            const trashPath = normalizePath(`${this.tempFolderPath}/.session_trash`);
+            if (await this.app.vault.adapter.exists(trashPath)) {
+                await this.app.vault.adapter.rmdir(trashPath, true);
+            }
+        }
+        if (this.mindmap) {
+            this.mindmap.destroy();
+        }
     }
 }

@@ -57,6 +57,8 @@ export class ZipManager {
 
             for (const folder of files.folders) {
                 const relativePath = folder.substring(folderPath.length + 1);
+                if (relativePath === ".session_trash") continue;
+
                 const subZip = zipRef.folder(relativePath);
                 if (subZip) {
                     await addFolderToZip(folder, subZip);
