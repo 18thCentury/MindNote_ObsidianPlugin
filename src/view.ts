@@ -346,6 +346,9 @@ export class MindmapView extends FileView {
                     await this.mdLeaf.openFile(file, { active: false });
                 }
 
+                // Hide filename in editor
+                this.mdLeaf.view.containerEl.addClass('mindmap-note-editor');
+
                 this.app.workspace.revealLeaf(this.mdLeaf);
 
                 // Ensure focus stays on the mindmap

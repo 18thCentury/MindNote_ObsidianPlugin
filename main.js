@@ -5686,6 +5686,7 @@ var MindmapView = class extends import_obsidian2.FileView {
         if (((_a = currentView.file) == null ? void 0 : _a.path) !== file.path) {
           await this.mdLeaf.openFile(file, { active: false });
         }
+        this.mdLeaf.view.containerEl.addClass("mindmap-note-editor");
         this.app.workspace.revealLeaf(this.mdLeaf);
         this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
       }
