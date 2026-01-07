@@ -27,7 +27,6 @@ export class MindmapView extends ItemView {
 
     updateSettings(settings: CompressedMindmapSettings) {
         const oldDirection = this.settings.direction;
-        const oldTheme = this.settings.theme;
         this.settings = settings;
 
         if (this.mindmap) {
@@ -60,36 +59,7 @@ export class MindmapView extends ItemView {
         const mindmapEl = this.contentEl.createDiv({ cls: "mindmap-container", attr: { id: "map" } });
         mindmapEl.style.width = "100%";
         mindmapEl.style.height = "100%";
-
-        // Register DOM click listener for ID-based retrieval
-        this.contentEl.addEventListener('click', (e) => {
-            const target = e.target as HTMLElement;
-            const tpcEl = target.closest('me-tpc');
-
-            console.log("[Mindmap] DOM Click on:", target.tagName, target.className);
-
-            if (tpcEl) {
-                console.log("[Mindmap] Topic element detected:", tpcEl.tagName);
-                // Aggressive ID lookup: check the tpc element itself first!
-                const nodeId = tpcEl.getAttribute('data-nodeid') ||
-                    tpcEl.closest('me-node')?.getAttribute('data-nodeid') ||
-                    tpcEl.parentElement?.getAttribute('data-nodeid');
-
-                console.log("[Mindmap] Resolved ID for click:", nodeId);
-
-                if (nodeId) {
-                    this.openNodeFile(nodeId, tpcEl.textContent || "");
-                    return;
-                } else {
-                    console.warn("[Mindmap] Could not find data-nodeid on topic or parents");
-                }
-            } else {
-                const isBackground = target.tagName === 'ME-NODES' || target.tagName === 'SVG' || target.classList.contains('mindmap-container');
-                if (isBackground) {
-                    this.closeNodeFile();
-                }
-            }
-        }, true);
+        // Relying on MindElixir events for all interactions.
     }
 
     async setFile(file: TFile) {
@@ -131,13 +101,10 @@ export class MindmapView extends ItemView {
     }
 
     getCustomTheme() {
-        // Get built-in theme as base
         const baseTheme = this.settings.theme === "dark"
             ? (MindElixir as any).DARK_THEME
             : (MindElixir as any).THEME;
 
-        // Create custom theme with user settings applied to cssVar
-        // IMPORTANT: 'type' property is required for changeTheme to work correctly
         return {
             ...baseTheme,
             type: this.settings.theme === "dark" ? 'dark' : 'light',
@@ -174,10 +141,10 @@ export class MindmapView extends ItemView {
     }
 
     async initMindmap(data: any) {
+
         const mindmapEl = this.contentEl.querySelector("#map") as HTMLElement;
         if (!mindmapEl) return;
-
-        // Clean up previous instance if it exists
+        console.log("[Mindmap] initMindmap");
         if (this.mindmap) {
             try {
                 this.mindmap.destroy();
@@ -186,13 +153,6 @@ export class MindmapView extends ItemView {
             }
             mindmapEl.empty();
         }
-
-        console.log("[Mindmap] Initializing MindElixir with settings:", this.settings);
-
-        const customTheme = this.getCustomTheme();
-        this.updateLineWidthStyles();
-
-        console.log("[Mindmap] Custom theme:", customTheme);
 
         const options: Options = {
             el: mindmapEl,
@@ -209,8 +169,13 @@ export class MindmapView extends ItemView {
             this.mindmap = new (MindElixir as any)(options);
             this.mindmap.init(data);
 
-            this.mindmap.bus.addListener("operation", (operation: any) => {
-                console.log("[Mindmap] Operation bus received:", operation.name, operation);
+            const bus = this.mindmap.bus;
+            const setup = (name: string, cb: Function) => {
+                if (typeof bus.addListener === 'function') bus.addListener(name, cb);
+                else if (typeof bus.on === 'function') bus.on(name, cb);
+            };
+
+            setup("operation", (operation: any) => {
                 this.handleOperation(operation).catch(e => {
                     new Notice("Error handling operation: " + e);
                     console.error("Operation Error:", e);
@@ -218,35 +183,39 @@ export class MindmapView extends ItemView {
                 this.saveData();
             });
 
-            // Selection events as backup to DOM listener
-            const onSelect = (node: any) => {
-                if (node) {
+            const selectHandler = (arg: any) => {
+                const node = Array.isArray(arg) ? arg[0] : arg;
+                if (node && node.id) {
                     this.openNodeFile(node.id, node.topic);
                 }
             };
-            const onUnselect = () => {
+
+            setup("selectNode", selectHandler);
+            setup("selectNodes", selectHandler);
+
+            const unselectHandler = () => {
                 this.closeNodeFile();
             };
 
-            const events = ["selectNode", "unselectNode", "select-node", "unselect-node"];
-            events.forEach(ev => {
-                this.mindmap.bus.addListener(ev, (data: any) => {
-                    if (ev.includes("unselect")) onUnselect();
-                    else onSelect(data);
-                });
-            });
+            setup("unselectNode", unselectHandler);
+            setup("unselectNodes", unselectHandler);
+
+            const expandHandler = (node: any) => {
+                console.log("[Mindmap] expandNode:", node);
+            };
+
+            setup("expandNode", expandHandler);
+            setup("expandNodes", expandHandler);
+
         } catch (e) {
             console.error("Error during MindElixir init:", e);
             new Notice("Failed to initialize Mindmap view");
         }
-
-        console.log("[Mindmap] MindElixir initialized successfully with options:", options);
     }
 
     async saveData() {
         if (!this.mnFile || !this.mindmap) return;
 
-        // Get data and strip display settings to keep file clean
         const data = this.mindmap.getData();
         delete data.theme;
         delete data.direction;
@@ -261,17 +230,19 @@ export class MindmapView extends ItemView {
         await this.zipManager.compressFromFolder(this.mnFile, this.tempFolderPath);
     }
 
-
     async handleOperation(operation: any) {
-        if (!operation || !operation.obj) return;
-        const { name, obj } = operation;
-        const node = obj;
+        if (!operation) return;
+        const { name, obj, objs } = operation;
 
-        if (name === "finishEdit") {
-            await this.openNodeFile(node.id, node.topic);
-        } else if (name === "removeNode") {
-            await this.moveNodeFilesToTrashRecursive(node);
+        if (name === "finishEdit" && obj) {
+            await this.openNodeFile(obj.id, obj.topic);
+        } else if (name === "removeNode" || name === "removeNodes") {
+            const nodesToDelete = objs || (obj ? [obj] : []);
+            for (const node of nodesToDelete) {
+                await this.moveNodeFilesToTrashRecursive(node);
+            }
         } else if (name === "addChild" || name === "insertSibling" || name === "insertParent") {
+            const node = obj;
             if (node && node.id) {
                 await this.ensureFileExists(node.id, node.topic);
             }
@@ -279,18 +250,12 @@ export class MindmapView extends ItemView {
     }
 
     async moveNodeFilesToTrashRecursive(node: any) {
-        if (!node || !node.id) {
-            console.warn("[Mindmap] Skipping trash move for node without ID:", node);
-            return;
-        }
+        if (!node || !node.id) return;
 
         const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
         const trashFolder = normalizePath(`${this.tempFolderPath}/.session_trash`);
 
-        console.log("[Mindmap] Trashing file for node:", node.id, node.topic);
-
         if (!await this.app.vault.adapter.exists(trashFolder)) {
-            console.log("[Mindmap] Creating session trash folder");
             await this.app.vault.createFolder(trashFolder);
         }
 
@@ -299,17 +264,13 @@ export class MindmapView extends ItemView {
 
         const file = this.app.vault.getAbstractFileByPath(filePath);
         if (file instanceof TFile) {
-            console.log("[Mindmap] Moving file to trash:", filePath, "->", trashPath);
             if (await this.app.vault.adapter.exists(trashPath)) {
                 await this.app.vault.adapter.remove(trashPath);
             }
             await this.app.vault.rename(file, trashPath);
-        } else {
-            console.log("[Mindmap] No physical file found for node ID:", node.id);
         }
 
         if (node.children && node.children.length > 0) {
-            console.log(`[Mindmap] Recursing into ${node.children.length} children of ${node.id}`);
             for (const child of node.children) {
                 await this.moveNodeFilesToTrashRecursive(child);
             }
@@ -322,7 +283,6 @@ export class MindmapView extends ItemView {
         const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
         const idPath = normalizePath(`${mdFolder}/${nodeId}.md`);
 
-        // Ensure md folder exists
         if (!await this.app.vault.adapter.exists(mdFolder)) {
             await this.app.vault.createFolder(mdFolder);
         }
@@ -330,20 +290,16 @@ export class MindmapView extends ItemView {
         const trashPath = normalizePath(`${this.tempFolderPath}/.session_trash/${nodeId}.md`);
 
         if (!await this.app.vault.adapter.exists(idPath)) {
-            // Priority 1: Restore from session trash (Undo support)
             const trashFile = this.app.vault.getAbstractFileByPath(trashPath);
             if (trashFile instanceof TFile) {
-                console.log(`[Mindmap] Restoring ${nodeId}.md from session trash`);
                 await this.app.vault.rename(trashFile, idPath);
                 return;
             }
 
-            // Priority 2: Migration check
             const topicPath = normalizePath(`${mdFolder}/${sanitizeFileName(topic)}.md`);
             const topicFile = this.app.vault.getAbstractFileByPath(topicPath);
 
             if (topicFile instanceof TFile) {
-                console.log(`[Mindmap] Migrating ${topicFile.name} to ID-based: ${nodeId}.md`);
                 await this.app.vault.rename(topicFile, idPath);
             } else {
                 try {
@@ -380,8 +336,6 @@ export class MindmapView extends ItemView {
                 await this.mdLeaf.openFile(file);
                 this.app.workspace.revealLeaf(this.mdLeaf);
             }
-        } else {
-            console.error("[Mindmap] File NOT found at path:", filePath);
         }
     }
 
