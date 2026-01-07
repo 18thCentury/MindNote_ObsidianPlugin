@@ -9,6 +9,9 @@ if you want to view the source, please visit the github repository of this plugi
 */
 `;
 
+const fs = require("fs");
+const path = require("path");
+
 const prod = (process.argv[2] === 'production');
 
 const builtinArray = Array.isArray(builtins) ? builtins : (builtins.default || builtins);
@@ -39,5 +42,13 @@ esbuild.build({
     logLevel: "info",
     sourcemap: prod ? false : 'inline',
     treeShaking: true,
-    outfile: 'main.js',
+    outfile: 'MindNote/main.js',
+}).then(() => {
+    // Post-build: Copy styles.css to MindNote
+    const stylesPath = path.join(__dirname, "styles.css");
+    const targetPath = path.join(__dirname, "MindNote", "styles.css");
+    if (fs.existsSync(stylesPath)) {
+        fs.copyFileSync(stylesPath, targetPath);
+        console.log("Copied styles.css to MindNote/");
+    }
 }).catch(() => process.exit(1));
