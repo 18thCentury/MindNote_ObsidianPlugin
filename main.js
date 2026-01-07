@@ -5459,29 +5459,19 @@ var MindmapView = class extends import_obsidian2.ItemView {
     this.contentEl.addEventListener("click", (e) => {
       var _a, _b;
       const target = e.target;
-      console.log("[Mindmap] DOM Click on:", target.tagName, target.className);
       const tpcEl = target.closest("me-tpc");
       if (tpcEl) {
-        console.log("[Mindmap] Topic element detected");
         const nodeId = ((_a = tpcEl.closest("me-node")) == null ? void 0 : _a.getAttribute("data-nodeid")) || ((_b = tpcEl.parentElement) == null ? void 0 : _b.getAttribute("data-nodeid"));
-        console.log("[Mindmap] Resolved nodeId:", nodeId);
         if (nodeId && this.mindmap) {
           const node = this.mindmap.getNodeById(nodeId);
           if (node) {
-            console.log("[Mindmap] Found node object by ID:", node.id);
             this.openNodeFile(node);
             return;
           }
         }
-        const topic = tpcEl.innerText.trim();
-        console.log("[Mindmap] ID lookup failed, falling back to topic:", topic);
-        if (topic) {
-          this.openNodeFile(topic);
-        }
       } else {
         const isBackground = target.tagName === "ME-NODES" || target.tagName === "SVG" || target.classList.contains("mindmap-container");
         if (isBackground) {
-          console.log("[Mindmap] Background clicked, closing file");
           this.closeNodeFile();
         }
       }
@@ -5501,8 +5491,8 @@ var MindmapView = class extends import_obsidian2.ItemView {
       data = B.new("New Mindmap");
     }
     const bootstrap = async (node) => {
-      if (!node.fileName && node.topic) {
-        node.fileName = await this.generateUniqueFileName(node.topic);
+      if (node.id) {
+        await this.ensureFileExists(node);
       }
       if (node.children) {
         for (const child of node.children) {
@@ -5510,7 +5500,9 @@ var MindmapView = class extends import_obsidian2.ItemView {
         }
       }
     };
-    await bootstrap(data.nodeData);
+    if (data.nodeData) {
+      await bootstrap(data.nodeData);
+    }
     if (data.nodeData) {
       await this.ensureFileExists(data.nodeData);
     }
@@ -5619,71 +5611,28 @@ var MindmapView = class extends import_obsidian2.ItemView {
     await this.app.vault.adapter.write(mapJsonPath, JSON.stringify(data, null, 2));
     await this.zipManager.compressFromFolder(this.mnFile, this.tempFolderPath);
   }
-  async generateUniqueFileName(topic, excludeId) {
-    const baseName = sanitizeFileName(topic) || "Untitled";
-    let fileName = `${baseName}.md`;
-    let counter = 1;
-    const mdFolder = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md`);
-    while (await this.app.vault.adapter.exists((0, import_obsidian2.normalizePath)(`${mdFolder}/${fileName}`))) {
-      fileName = `${baseName} (${counter}).md`;
-      counter++;
-    }
-    return fileName;
-  }
   async handleOperation(operation) {
     if (!operation || !operation.obj) return;
     const { name, obj } = operation;
     const node = obj;
-    const origin = operation.origin;
-    const mdFolder = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md`);
     if (name === "finishEdit") {
-      if (!node || !node.topic) return;
-      if (origin && origin !== node.topic) {
-        const oldFileName = node.fileName;
-        const newFileName = await this.generateUniqueFileName(node.topic);
-        if (oldFileName && oldFileName !== newFileName) {
-          const oldPath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${oldFileName}`);
-          const newPath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${newFileName}`);
-          const oldFile = this.app.vault.getAbstractFileByPath(oldPath);
-          if (oldFile instanceof import_obsidian2.TFile) {
-            try {
-              await this.app.vault.rename(oldFile, newPath);
-              node.fileName = newFileName;
-            } catch (e) {
-              console.warn("Failed to rename file, keeping old name:", e);
-            }
-          } else {
-            node.fileName = newFileName;
-            await this.ensureFileExists(node);
-          }
-        }
-      } else {
-        await this.ensureFileExists(node);
-      }
       await this.openNodeFile(node);
     } else if (name === "removeNode") {
-      if (!node || !node.fileName) return;
-      const filePath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${node.fileName}`);
+      const filePath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${node.id}.md`);
       const file = this.app.vault.getAbstractFileByPath(filePath);
       if (file instanceof import_obsidian2.TFile) {
         await this.app.vault.trash(file, true);
       }
     } else if (name === "addChild" || name === "insertSibling" || name === "insertParent") {
-      if (node && node.topic) {
-        if (!node.fileName) {
-          node.fileName = await this.generateUniqueFileName(node.topic);
-        }
+      if (node && node.id) {
         await this.ensureFileExists(node);
       }
     }
   }
   async ensureFileExists(node) {
-    if (!node || !node.topic) return;
-    if (!node.fileName) {
-      node.fileName = await this.generateUniqueFileName(node.topic);
-    }
+    if (!node || !node.id) return;
     const mdFolder = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md`);
-    const filePath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${node.fileName}`);
+    const idPath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${node.id}.md`);
     const folders = mdFolder.split("/");
     let currentPath = "";
     for (const folder of folders) {
@@ -5692,39 +5641,28 @@ var MindmapView = class extends import_obsidian2.ItemView {
         await this.app.vault.createFolder(currentPath);
       }
     }
-    if (!await this.app.vault.adapter.exists(filePath)) {
-      try {
-        await this.app.vault.create(filePath, `# ${node.topic}
+    if (!await this.app.vault.adapter.exists(idPath)) {
+      const topicPath = (0, import_obsidian2.normalizePath)(`${mdFolder}/${sanitizeFileName(node.topic)}.md`);
+      const topicFile = this.app.vault.getAbstractFileByPath(topicPath);
+      if (topicFile instanceof import_obsidian2.TFile) {
+        console.log(`[Mindmap] Migrating ${topicFile.name} to ID-based: ${node.id}.md`);
+        await this.app.vault.rename(topicFile, idPath);
+      } else {
+        try {
+          await this.app.vault.create(idPath, `# ${node.topic}
 
 `);
-      } catch (e) {
-        console.warn("Failed to create file:", filePath);
+        } catch (e) {
+          console.warn("Failed to create file:", idPath);
+        }
       }
     }
   }
   async openNodeFile(node) {
-    console.log("[Mindmap] openNodeFile triggered for:", node);
-    if (!node) return;
-    let nodeObj = node;
-    let topic = "";
-    let fileName = "";
-    if (typeof node === "string") {
-      topic = node;
-      fileName = `${sanitizeFileName(node)}.md`;
-      nodeObj = { topic, fileName };
-      console.log("[Mindmap] Processing as string input:", fileName);
-    } else {
-      topic = node.topic;
-      fileName = node.fileName || `${sanitizeFileName(topic)}.md`;
-      nodeObj = node;
-      if (!nodeObj.fileName) nodeObj.fileName = fileName;
-      console.log("[Mindmap] Processing as node object:", fileName);
-    }
-    if (!topic) return;
-    await this.ensureFileExists(nodeObj);
-    fileName = nodeObj.fileName || fileName;
-    const filePath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${fileName}`);
-    console.log("[Mindmap] Final file path:", filePath);
+    var _a;
+    if (!node || !node.id) return;
+    await this.ensureFileExists(node);
+    const filePath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${node.id}.md`);
     const file = this.app.vault.getAbstractFileByPath(filePath);
     if (file instanceof import_obsidian2.TFile) {
       console.log("[Mindmap] File confirmed! Showing in workspace.");
@@ -5744,12 +5682,12 @@ var MindmapView = class extends import_obsidian2.ItemView {
         this.app.workspace.revealLeaf(this.mdLeaf);
       }
     } else {
-      console.error("[Mindmap] FAILED: File does not exist at path:", filePath);
-      const fallbackPath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${sanitizeFileName(topic)}.md`);
+      const fallbackPath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${sanitizeFileName(node.topic)}.md`);
       if (fallbackPath !== filePath) {
-        console.log("[Mindmap] Trying fallback path:", fallbackPath);
+        console.log("[Mindmap] ID-based file not found, trying topic fallback:", fallbackPath);
         const fallbackFile = this.app.vault.getAbstractFileByPath(fallbackPath);
         if (fallbackFile instanceof import_obsidian2.TFile) {
+          await ((_a = this.mdLeaf) == null ? void 0 : _a.openFile(fallbackFile));
         }
       }
     }

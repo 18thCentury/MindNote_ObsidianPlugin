@@ -6,7 +6,6 @@ import { CompressedMindmapSettings } from "./main";
 export const VIEW_TYPE_MINDMAP = "compressed-mindmap-view";
 
 function sanitizeFileName(name: string): string {
-    // Remove illegal characters: \ / : * ? " < > |
     return name.replace(/[\\/:*?"<>|]/g, '-').trim();
 }
 
@@ -62,41 +61,25 @@ export class MindmapView extends ItemView {
         mindmapEl.style.width = "100%";
         mindmapEl.style.height = "100%";
 
-        // Register DOM click listener once
+        // Register DOM click listener for ID-based retrieval
         this.contentEl.addEventListener('click', (e) => {
             const target = e.target as HTMLElement;
-            console.log("[Mindmap] DOM Click on:", target.tagName, target.className);
-
-            // Check if we clicked a topic content area
             const tpcEl = target.closest('me-tpc');
+
             if (tpcEl) {
-                console.log("[Mindmap] Topic element detected");
-                // Try to find the node ID from the parent chain
                 const nodeId = tpcEl.closest('me-node')?.getAttribute('data-nodeid') ||
                     tpcEl.parentElement?.getAttribute('data-nodeid');
-
-                console.log("[Mindmap] Resolved nodeId:", nodeId);
 
                 if (nodeId && this.mindmap) {
                     const node = this.mindmap.getNodeById(nodeId);
                     if (node) {
-                        console.log("[Mindmap] Found node object by ID:", node.id);
                         this.openNodeFile(node);
                         return;
                     }
                 }
-
-                // Fallback: Use topic text if ID lookup fails
-                const topic = (tpcEl as HTMLElement).innerText.trim();
-                console.log("[Mindmap] ID lookup failed, falling back to topic:", topic);
-                if (topic) {
-                    this.openNodeFile(topic);
-                }
             } else {
-                // Check if we clicked on the background to unselect
                 const isBackground = target.tagName === 'ME-NODES' || target.tagName === 'SVG' || target.classList.contains('mindmap-container');
                 if (isBackground) {
-                    console.log("[Mindmap] Background clicked, closing file");
                     this.closeNodeFile();
                 }
             }
@@ -118,10 +101,10 @@ export class MindmapView extends ItemView {
             data = MindElixir.new("New Mindmap");
         }
 
-        // Bootstrap fileName attributes for all nodes if missing
+        // Bootstrap IDs: Just ensure they exist and handle migration
         const bootstrap = async (node: any) => {
-            if (!node.fileName && node.topic) {
-                node.fileName = await this.generateUniqueFileName(node.topic);
+            if (node.id) {
+                await this.ensureFileExists(node);
             }
             if (node.children) {
                 for (const child of node.children) {
@@ -129,7 +112,9 @@ export class MindmapView extends ItemView {
                 }
             }
         };
-        await bootstrap(data.nodeData);
+        if (data.nodeData) {
+            await bootstrap(data.nodeData);
+        }
 
         // Ensure root node file exists
         if (data.nodeData) {
@@ -259,9 +244,6 @@ export class MindmapView extends ItemView {
         delete data.theme;
         delete data.direction;
 
-        // Clean up internal custom attributes before saving to avoid cluttering if needed,
-        // but we actually WANT to keep fileName in the JSON for sync.
-
         const mapJsonPath = normalizePath(`${this.tempFolderPath}/map.json`);
 
         if (!await this.app.vault.adapter.exists(this.tempFolderPath)) {
@@ -272,88 +254,34 @@ export class MindmapView extends ItemView {
         await this.zipManager.compressFromFolder(this.mnFile, this.tempFolderPath);
     }
 
-    private async generateUniqueFileName(topic: string, excludeId?: string): Promise<string> {
-        const baseName = sanitizeFileName(topic) || "Untitled";
-        let fileName = `${baseName}.md`;
-        let counter = 1;
-
-        const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
-
-        while (await this.app.vault.adapter.exists(normalizePath(`${mdFolder}/${fileName}`))) {
-            // Check if this file actually belongs to a DIFFERENT node
-            // This is a bit complex since we don't have a reverse map easily, 
-            // but we can just append a counter to be safe.
-            fileName = `${baseName} (${counter}).md`;
-            counter++;
-        }
-        return fileName;
-    }
-
 
     async handleOperation(operation: any) {
         if (!operation || !operation.obj) return;
         const { name, obj } = operation;
         const node = obj;
-        const origin = (operation as any).origin;
-
-        const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
 
         if (name === "finishEdit") {
-            if (!node || !node.topic) return;
-
-            // If topic changed, we might want to rename the file for tab clarity
-            if (origin && origin !== node.topic) {
-                const oldFileName = node.fileName;
-                const newFileName = await this.generateUniqueFileName(node.topic);
-
-                if (oldFileName && oldFileName !== newFileName) {
-                    const oldPath = normalizePath(`${mdFolder}/${oldFileName}`);
-                    const newPath = normalizePath(`${mdFolder}/${newFileName}`);
-                    const oldFile = this.app.vault.getAbstractFileByPath(oldPath);
-
-                    if (oldFile instanceof TFile) {
-                        try {
-                            await this.app.vault.rename(oldFile, newPath);
-                            node.fileName = newFileName;
-                        } catch (e) {
-                            console.warn("Failed to rename file, keeping old name:", e);
-                        }
-                    } else {
-                        node.fileName = newFileName;
-                        await this.ensureFileExists(node);
-                    }
-                }
-            } else {
-                await this.ensureFileExists(node);
-            }
             await this.openNodeFile(node);
         } else if (name === "removeNode") {
-            if (!node || !node.fileName) return;
-            const filePath = normalizePath(`${mdFolder}/${node.fileName}`);
+            const filePath = normalizePath(`${this.tempFolderPath}/md/${node.id}.md`);
             const file = this.app.vault.getAbstractFileByPath(filePath);
             if (file instanceof TFile) {
                 await this.app.vault.trash(file, true);
             }
         } else if (name === "addChild" || name === "insertSibling" || name === "insertParent") {
-            if (node && node.topic) {
-                if (!node.fileName) {
-                    node.fileName = await this.generateUniqueFileName(node.topic);
-                }
+            if (node && node.id) {
                 await this.ensureFileExists(node);
             }
         }
     }
 
     async ensureFileExists(node: any) {
-        if (!node || !node.topic) return;
-
-        if (!node.fileName) {
-            node.fileName = await this.generateUniqueFileName(node.topic);
-        }
+        if (!node || !node.id) return;
 
         const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
-        const filePath = normalizePath(`${mdFolder}/${node.fileName}`);
+        const idPath = normalizePath(`${mdFolder}/${node.id}.md`);
 
+        // Create directory structure
         const folders = mdFolder.split('/');
         let currentPath = "";
         for (const folder of folders) {
@@ -363,46 +291,30 @@ export class MindmapView extends ItemView {
             }
         }
 
-        if (!await this.app.vault.adapter.exists(filePath)) {
-            try {
-                await this.app.vault.create(filePath, `# ${node.topic}\n\n`);
-            } catch (e) {
-                console.warn("Failed to create file:", filePath);
+        if (!await this.app.vault.adapter.exists(idPath)) {
+            // Migration check: check for topic-based filename
+            const topicPath = normalizePath(`${mdFolder}/${sanitizeFileName(node.topic)}.md`);
+            const topicFile = this.app.vault.getAbstractFileByPath(topicPath);
+
+            if (topicFile instanceof TFile) {
+                console.log(`[Mindmap] Migrating ${topicFile.name} to ID-based: ${node.id}.md`);
+                await this.app.vault.rename(topicFile, idPath);
+            } else {
+                try {
+                    await this.app.vault.create(idPath, `# ${node.topic}\n\n`);
+                } catch (e) {
+                    console.warn("Failed to create file:", idPath);
+                }
             }
         }
     }
 
     async openNodeFile(node: any) {
-        console.log("[Mindmap] openNodeFile triggered for:", node);
-        if (!node) return;
+        if (!node || !node.id) return;
 
-        let nodeObj = node;
-        let topic = "";
-        let fileName = "";
+        await this.ensureFileExists(node);
 
-        if (typeof node === 'string') {
-            topic = node;
-            fileName = `${sanitizeFileName(node)}.md`;
-            nodeObj = { topic, fileName };
-            console.log("[Mindmap] Processing as string input:", fileName);
-        } else {
-            topic = node.topic;
-            fileName = node.fileName || `${sanitizeFileName(topic)}.md`;
-            nodeObj = node;
-            // Ensure nodeObj has fileName for ensureFileExists
-            if (!nodeObj.fileName) nodeObj.fileName = fileName;
-            console.log("[Mindmap] Processing as node object:", fileName);
-        }
-
-        if (!topic) return;
-
-        await this.ensureFileExists(nodeObj);
-
-        // Double check filename after ensureFileExists (which might bootstrap it)
-        fileName = nodeObj.fileName || fileName;
-        const filePath = normalizePath(`${this.tempFolderPath}/md/${fileName}`);
-        console.log("[Mindmap] Final file path:", filePath);
-
+        const filePath = normalizePath(`${this.tempFolderPath}/md/${node.id}.md`);
         const file = this.app.vault.getAbstractFileByPath(filePath);
         if (file instanceof TFile) {
             console.log("[Mindmap] File confirmed! Showing in workspace.");
@@ -424,14 +336,13 @@ export class MindmapView extends ItemView {
                 this.app.workspace.revealLeaf(this.mdLeaf);
             }
         } else {
-            console.error("[Mindmap] FAILED: File does not exist at path:", filePath);
-            // Fallback: try topic name directly if attribute-based lookup fails
-            const fallbackPath = normalizePath(`${this.tempFolderPath}/md/${sanitizeFileName(topic)}.md`);
+            // Fallback: try topic name directly if ID-based lookup fails (maybe old file not yet migrated)
+            const fallbackPath = normalizePath(`${this.tempFolderPath}/md/${sanitizeFileName(node.topic)}.md`);
             if (fallbackPath !== filePath) {
-                console.log("[Mindmap] Trying fallback path:", fallbackPath);
+                console.log("[Mindmap] ID-based file not found, trying topic fallback:", fallbackPath);
                 const fallbackFile = this.app.vault.getAbstractFileByPath(fallbackPath);
                 if (fallbackFile instanceof TFile) {
-                    // ... open fallback if needed
+                    await this.mdLeaf?.openFile(fallbackFile);
                 }
             }
         }
