@@ -63,7 +63,17 @@ export class MindmapView extends FileView {
         const mindmapEl = this.contentEl.createDiv({ cls: "mindmap-container", attr: { id: "map" } });
         mindmapEl.style.width = "100%";
         mindmapEl.style.height = "100%";
-        // Relying on MindElixir events for all interactions.
+
+        this.addCommand({
+            id: 'save-mindnote',
+            name: 'Save MindNote',
+            hotkeys: [{ modifiers: ["Mod"], key: "s" }],
+            callback: async () => {
+                await this.saveCurrentMarkdownFile();
+                await this.compressToMnFile();
+                new Notice('MindNote saved successfully');
+            }
+        });
     }
 
     async onLoadFile(file: TFile) {
@@ -187,7 +197,7 @@ export class MindmapView extends FileView {
                     new Notice("Error handling operation: " + e);
                     console.error("Operation Error:", e);
                 });
-                this.saveData();
+                this.saveMapData();
             });
 
             const selectHandler = (arg: any) => {
@@ -220,7 +230,7 @@ export class MindmapView extends FileView {
         }
     }
 
-    async saveData() {
+    async saveMapData() {
         if (!this.mnFile || !this.mindmap) return;
 
         const data = this.mindmap.getData();
@@ -234,6 +244,12 @@ export class MindmapView extends FileView {
         }
 
         await this.app.vault.adapter.write(mapJsonPath, JSON.stringify(data, null, 2));
+    }
+
+    async compressToMnFile() {
+        if (!this.mnFile || !this.mindmap) return;
+
+        await this.saveMapData();
         await this.zipManager.compressFromFolder(this.mnFile, this.tempFolderPath);
     }
 
@@ -318,7 +334,32 @@ export class MindmapView extends FileView {
         }
     }
 
+    private updateTabTitle(title: string) {
+        if (!this.mdLeaf) return;
+
+        const tabHeaderInner = this.mdLeaf.tabHeaderEl?.querySelector('.workspace-tab-header-inner-title');
+        if (tabHeaderInner) {
+            tabHeaderInner.textContent = title;
+        }
+    }
+
+    private async saveCurrentMarkdownFile() {
+        if (!this.mdLeaf) return;
+
+        const currentView = this.mdLeaf.view as any;
+        if (currentView && currentView.save) {
+            try {
+                await currentView.save();
+                console.log("[Mindmap] Current markdown file saved");
+            } catch (e) {
+                console.warn("[Mindmap] Failed to save current markdown file:", e);
+            }
+        }
+    }
+
     async openNodeFile(node: any) {
+        await this.saveCurrentMarkdownFile();
+
         if (!node.id) return;
 
         await this.ensureFileExists(node.id, node.topic);
@@ -330,7 +371,7 @@ export class MindmapView extends FileView {
             this.app.workspace.iterateAllLeaves(leaf => {
                 if ((leaf as any).isMindmapEditor) {
                     targetLeaf = leaf;
-                    (leaf as any).view.getDisplayText = () => node.topic;
+                    // (leaf as any).view.getDisplayText = () => node.topic;
                 }
             });
 
@@ -347,6 +388,7 @@ export class MindmapView extends FileView {
                     await this.mdLeaf.openFile(file, { active: false });
                 }
 
+                this.updateTabTitle(node.topic);
                 // const view = this.mdLeaf.view as any;
                 // if (view) {
                 //     // 直接重写方法
@@ -388,6 +430,9 @@ export class MindmapView extends FileView {
     }
 
     async onUnloadFile(file: TFile) {
+        await this.saveCurrentMarkdownFile();
+        await this.compressToMnFile();
+        await this.cleanupSessionTrash();
         await this.closeNodeFile();
         if (this.tempFolderPath) {
             await this.cleanupTempFolder(this.tempFolderPath);
@@ -396,6 +441,9 @@ export class MindmapView extends FileView {
     }
 
     async onClose() {
+        await this.saveCurrentMarkdownFile();
+        await this.compressToMnFile();
+        await this.cleanupSessionTrash();
         await this.closeNodeFile();
         if (this.tempFolderPath) {
             await this.cleanupTempFolder(this.tempFolderPath);
@@ -416,6 +464,18 @@ export class MindmapView extends FileView {
             }
         } catch (e) {
             console.error("[Mindmap] Failed to cleanup temp folder:", path, e);
+        }
+    }
+
+    private async cleanupSessionTrash() {
+        const trashFolder = normalizePath(`${this.tempFolderPath}/.session_trash`);
+        try {
+            if (await this.app.vault.adapter.exists(trashFolder)) {
+                await this.app.vault.adapter.rmdir(trashFolder, true);
+                console.log("[Mindmap] Session trash cleaned:", trashFolder);
+            }
+        } catch (e) {
+            console.error("[Mindmap] Failed to cleanup session trash:", trashFolder, e);
         }
     }
 }

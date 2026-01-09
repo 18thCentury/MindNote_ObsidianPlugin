@@ -5456,6 +5456,16 @@ var MindmapView = class extends import_obsidian2.FileView {
     const mindmapEl = this.contentEl.createDiv({ cls: "mindmap-container", attr: { id: "map" } });
     mindmapEl.style.width = "100%";
     mindmapEl.style.height = "100%";
+    this.addCommand({
+      id: "save-mindnote",
+      name: "Save MindNote",
+      hotkeys: [{ modifiers: ["Mod"], key: "s" }],
+      callback: async () => {
+        await this.saveCurrentMarkdownFile();
+        await this.compressToMnFile();
+        new import_obsidian2.Notice("MindNote saved successfully");
+      }
+    });
   }
   async onLoadFile(file) {
     var _a;
@@ -5559,7 +5569,7 @@ var MindmapView = class extends import_obsidian2.FileView {
           new import_obsidian2.Notice("Error handling operation: " + e);
           console.error("Operation Error:", e);
         });
-        this.saveData();
+        this.saveMapData();
       });
       const selectHandler = (arg) => {
         const node = Array.isArray(arg) ? arg[0] : arg;
@@ -5583,7 +5593,7 @@ var MindmapView = class extends import_obsidian2.FileView {
       new import_obsidian2.Notice("Failed to initialize Mindmap view");
     }
   }
-  async saveData() {
+  async saveMapData() {
     if (!this.mnFile || !this.mindmap) return;
     const data = this.mindmap.getData();
     delete data.theme;
@@ -5593,6 +5603,10 @@ var MindmapView = class extends import_obsidian2.FileView {
       await this.app.vault.createFolder(this.tempFolderPath);
     }
     await this.app.vault.adapter.write(mapJsonPath, JSON.stringify(data, null, 2));
+  }
+  async compressToMnFile() {
+    if (!this.mnFile || !this.mindmap) return;
+    await this.saveMapData();
     await this.zipManager.compressFromFolder(this.mnFile, this.tempFolderPath);
   }
   async handleOperation(operation) {
@@ -5661,8 +5675,29 @@ var MindmapView = class extends import_obsidian2.FileView {
       }
     }
   }
+  updateTabTitle(title) {
+    var _a;
+    if (!this.mdLeaf) return;
+    const tabHeaderInner = (_a = this.mdLeaf.tabHeaderEl) == null ? void 0 : _a.querySelector(".workspace-tab-header-inner-title");
+    if (tabHeaderInner) {
+      tabHeaderInner.textContent = title;
+    }
+  }
+  async saveCurrentMarkdownFile() {
+    if (!this.mdLeaf) return;
+    const currentView = this.mdLeaf.view;
+    if (currentView && currentView.save) {
+      try {
+        await currentView.save();
+        console.log("[Mindmap] Current markdown file saved");
+      } catch (e) {
+        console.warn("[Mindmap] Failed to save current markdown file:", e);
+      }
+    }
+  }
   async openNodeFile(node) {
     var _a;
+    await this.saveCurrentMarkdownFile();
     if (!node.id) return;
     await this.ensureFileExists(node.id, node.topic);
     const filePath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${node.id}.md`);
@@ -5672,7 +5707,6 @@ var MindmapView = class extends import_obsidian2.FileView {
       this.app.workspace.iterateAllLeaves((leaf) => {
         if (leaf.isMindmapEditor) {
           targetLeaf = leaf;
-          leaf.view.getDisplayText = () => node.topic;
         }
       });
       if (!targetLeaf) {
@@ -5685,6 +5719,7 @@ var MindmapView = class extends import_obsidian2.FileView {
         if (((_a = currentView.file) == null ? void 0 : _a.path) !== file.path) {
           await this.mdLeaf.openFile(file, { active: false });
         }
+        this.updateTabTitle(node.topic);
         this.mdLeaf.view.containerEl.addClass("mindmap-note-editor");
         this.app.workspace.revealLeaf(this.mdLeaf);
         this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
@@ -5700,6 +5735,9 @@ var MindmapView = class extends import_obsidian2.FileView {
     this.mdLeaf = null;
   }
   async onUnloadFile(file) {
+    await this.saveCurrentMarkdownFile();
+    await this.compressToMnFile();
+    await this.cleanupSessionTrash();
     await this.closeNodeFile();
     if (this.tempFolderPath) {
       await this.cleanupTempFolder(this.tempFolderPath);
@@ -5707,6 +5745,9 @@ var MindmapView = class extends import_obsidian2.FileView {
     }
   }
   async onClose() {
+    await this.saveCurrentMarkdownFile();
+    await this.compressToMnFile();
+    await this.cleanupSessionTrash();
     await this.closeNodeFile();
     if (this.tempFolderPath) {
       await this.cleanupTempFolder(this.tempFolderPath);
@@ -5725,6 +5766,17 @@ var MindmapView = class extends import_obsidian2.FileView {
       }
     } catch (e) {
       console.error("[Mindmap] Failed to cleanup temp folder:", path, e);
+    }
+  }
+  async cleanupSessionTrash() {
+    const trashFolder = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/.session_trash`);
+    try {
+      if (await this.app.vault.adapter.exists(trashFolder)) {
+        await this.app.vault.adapter.rmdir(trashFolder, true);
+        console.log("[Mindmap] Session trash cleaned:", trashFolder);
+      }
+    } catch (e) {
+      console.error("[Mindmap] Failed to cleanup session trash:", trashFolder, e);
     }
   }
 };
