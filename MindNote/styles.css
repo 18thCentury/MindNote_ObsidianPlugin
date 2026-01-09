@@ -582,6 +582,10 @@
     margin-top: 10px
 }
 
+.mindmap-note-editor .cm-scroller {
+    padding: 5px !important;
+}
+
 /* Hide filename/title in the note editor associated with the mindmap */
 .mindmap-note-editor .view-header-title-container,
 .mindmap-note-editor .inline-title {

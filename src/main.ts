@@ -44,13 +44,13 @@ export default class CompressedMindmapPlugin extends Plugin {
 
         this.registerExtensions(["mn"], VIEW_TYPE_MINDMAP);
 
-        (this as any).addRibbonIcon("create-new", "Create New Mindmap", () => {
+        (this as any).addRibbonIcon("create-new", "Create New MindNote", () => {
             this.promptForNewMindmap(zipManager);
         });
 
         (this as any).addCommand({
-            id: 'create-new-mindmap',
-            name: 'Create New Mindmap',
+            id: 'create-new-mindnote',
+            name: 'Create New MindNote',
             callback: () => {
                 this.promptForNewMindmap(zipManager);
             }
@@ -143,10 +143,10 @@ class NewMindmapModal extends Modal {
 
     onOpen() {
         const { contentEl } = this;
-        contentEl.createEl("h2", { text: "Create New Mindmap" });
+        contentEl.createEl("h2", { text: "Create New MindNote" });
 
         const nameInput = new TextComponent(contentEl);
-        nameInput.setPlaceholder("Enter mindmap name...");
+        nameInput.setPlaceholder("Enter mindnote name...");
         nameInput.onChange((value: string) => {
             this.name = value;
         });

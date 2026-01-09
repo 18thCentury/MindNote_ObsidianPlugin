@@ -193,7 +193,7 @@ export class MindmapView extends FileView {
             const selectHandler = (arg: any) => {
                 const node = Array.isArray(arg) ? arg[0] : arg;
                 if (node && node.id) {
-                    this.openNodeFile(node.id, node.topic);
+                    this.openNodeFile(node);
                 }
             };
 
@@ -310,7 +310,7 @@ export class MindmapView extends FileView {
                 await this.app.vault.rename(topicFile, idPath);
             } else {
                 try {
-                    await this.app.vault.create(idPath, `# ${topic}\n\n`);
+                    await this.app.vault.create(idPath, "");
                 } catch (e) {
                     console.warn("Failed to create file:", idPath);
                 }
@@ -318,18 +318,19 @@ export class MindmapView extends FileView {
         }
     }
 
-    async openNodeFile(nodeId: string, topic: string) {
-        if (!nodeId) return;
+    async openNodeFile(node: any) {
+        if (!node.id) return;
 
-        await this.ensureFileExists(nodeId, topic);
+        await this.ensureFileExists(node.id, node.topic);
 
-        const filePath = normalizePath(`${this.tempFolderPath}/md/${nodeId}.md`);
+        const filePath = normalizePath(`${this.tempFolderPath}/md/${node.id}.md`);
         const file = this.app.vault.getAbstractFileByPath(filePath);
         if (file instanceof TFile) {
             let targetLeaf: WorkspaceLeaf | null = null;
             this.app.workspace.iterateAllLeaves(leaf => {
                 if ((leaf as any).isMindmapEditor) {
                     targetLeaf = leaf;
+                    (leaf as any).view.getDisplayText = () => node.topic;
                 }
             });
 
@@ -346,6 +347,24 @@ export class MindmapView extends FileView {
                     await this.mdLeaf.openFile(file, { active: false });
                 }
 
+                // const view = this.mdLeaf.view as any;
+                // if (view) {
+                //     // 直接重写方法
+                //     view.getDisplayText = () => node.topic;
+
+                //     // 3. 核心步骤：强制触发 Tab 标题的重新渲染
+                //     // 这一行会通知 Obsidian UI 刷新当前的 Tab 文字
+                //     // this.app.workspace.requestSaveLayout();
+
+                //     // // 如果是多个 Leaf 共享一个 View 类型，有时需要手动触发表头更新
+                //     // if (view.load) {
+                //     // 某些情况下需要微小的延迟确保 DOM 已就绪
+                //     setTimeout(() => {
+                //         this.app.workspace.requestSaveLayout();
+                //     }, 10);
+                //     // }
+                // }
+
                 // Hide filename in editor
                 this.mdLeaf.view.containerEl.addClass('mindmap-note-editor');
 
@@ -353,6 +372,8 @@ export class MindmapView extends FileView {
 
                 // Ensure focus stays on the mindmap
                 this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
+
+
             }
         }
     }

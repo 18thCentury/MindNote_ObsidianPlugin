@@ -5564,7 +5564,7 @@ var MindmapView = class extends import_obsidian2.FileView {
       const selectHandler = (arg) => {
         const node = Array.isArray(arg) ? arg[0] : arg;
         if (node && node.id) {
-          this.openNodeFile(node.id, node.topic);
+          this.openNodeFile(node);
         }
       };
       setup("selectNode", selectHandler);
@@ -5654,26 +5654,25 @@ var MindmapView = class extends import_obsidian2.FileView {
         await this.app.vault.rename(topicFile, idPath);
       } else {
         try {
-          await this.app.vault.create(idPath, `# ${topic}
-
-`);
+          await this.app.vault.create(idPath, "");
         } catch (e) {
           console.warn("Failed to create file:", idPath);
         }
       }
     }
   }
-  async openNodeFile(nodeId, topic) {
+  async openNodeFile(node) {
     var _a;
-    if (!nodeId) return;
-    await this.ensureFileExists(nodeId, topic);
-    const filePath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${nodeId}.md`);
+    if (!node.id) return;
+    await this.ensureFileExists(node.id, node.topic);
+    const filePath = (0, import_obsidian2.normalizePath)(`${this.tempFolderPath}/md/${node.id}.md`);
     const file = this.app.vault.getAbstractFileByPath(filePath);
     if (file instanceof import_obsidian2.TFile) {
       let targetLeaf = null;
       this.app.workspace.iterateAllLeaves((leaf) => {
         if (leaf.isMindmapEditor) {
           targetLeaf = leaf;
+          leaf.view.getDisplayText = () => node.topic;
         }
       });
       if (!targetLeaf) {
@@ -5757,12 +5756,12 @@ var CompressedMindmapPlugin = class extends import_obsidian3.Plugin {
       (leaf) => new MindmapView(leaf, this.settings)
     );
     this.registerExtensions(["mn"], VIEW_TYPE_MINDMAP);
-    this.addRibbonIcon("create-new", "Create New Mindmap", () => {
+    this.addRibbonIcon("create-new", "Create New MindNote", () => {
       this.promptForNewMindmap(zipManager);
     });
     this.addCommand({
-      id: "create-new-mindmap",
-      name: "Create New Mindmap",
+      id: "create-new-mindnote",
+      name: "Create New MindNote",
       callback: () => {
         this.promptForNewMindmap(zipManager);
       }
@@ -5835,9 +5834,9 @@ var NewMindmapModal = class extends import_obsidian3.Modal {
   }
   onOpen() {
     const { contentEl } = this;
-    contentEl.createEl("h2", { text: "Create New Mindmap" });
+    contentEl.createEl("h2", { text: "Create New MindNote" });
     const nameInput = new import_obsidian3.TextComponent(contentEl);
-    nameInput.setPlaceholder("Enter mindmap name...");
+    nameInput.setPlaceholder("Enter mindnote name...");
     nameInput.onChange((value) => {
       this.name = value;
     });
