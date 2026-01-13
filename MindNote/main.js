@@ -2980,8 +2980,10 @@ var MindmapView = class extends import_obsidian.FileView {
     __publicField(this, "mdLeaf", null);
     __publicField(this, "settings");
     __publicField(this, "isFolderMode", false);
+    __publicField(this, "debouncedSave");
     this.contentEl = this.containerEl.children[1];
     this.settings = settings;
+    this.debouncedSave = (0, import_obsidian.debounce)(this.saveMapData.bind(this), 500, true);
   }
   updateSettings(settings) {
     const oldDirection = this.settings.direction;
@@ -3154,7 +3156,7 @@ var MindmapView = class extends import_obsidian.FileView {
           new import_obsidian.Notice("Error handling operation: " + e);
           console.error("Operation Error:", e);
         });
-        this.saveMapData();
+        this.debouncedSave();
       });
       const selectHandler = (arg) => {
         const node = Array.isArray(arg) ? arg[0] : arg;
@@ -3170,9 +3172,17 @@ var MindmapView = class extends import_obsidian.FileView {
       setup("unselectNodes", unselectHandler);
       const expandHandler = (node) => {
         console.log("[Mindmap] expandNode:", node);
+        this.debouncedSave();
       };
       setup("expandNode", expandHandler);
       setup("expandNodes", expandHandler);
+      const collapseHandler = (node) => {
+        this.debouncedSave();
+      };
+      setup("collapseNode", collapseHandler);
+      setup("unexpandNode", collapseHandler);
+      setup("collapseNodes", collapseHandler);
+      setup("unexpandNodes", collapseHandler);
     } catch (e) {
       console.error("Error during MindElixir init:", e);
       new import_obsidian.Notice("Failed to initialize Mindmap view");

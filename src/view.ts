@@ -1,4 +1,4 @@
-import { FileView, WorkspaceLeaf, TFile, TFolder, normalizePath, Notice } from "obsidian";
+import { FileView, WorkspaceLeaf, TFile, TFolder, normalizePath, Notice, debounce } from "obsidian";
 import MindElixir, { Options } from "mind-elixir";
 import { CompressedMindmapSettings } from "./main";
 
@@ -16,11 +16,13 @@ export class MindmapView extends FileView {
     mdLeaf: WorkspaceLeaf | null = null;
     settings: CompressedMindmapSettings;
     private isFolderMode: boolean = false;
+    private debouncedSave: Function;
 
     constructor(leaf: WorkspaceLeaf, settings: CompressedMindmapSettings) {
         super(leaf);
         this.contentEl = this.containerEl.children[1] as HTMLElement;
         this.settings = settings;
+        this.debouncedSave = debounce(this.saveMapData.bind(this), 500, true);
     }
 
     updateSettings(settings: CompressedMindmapSettings) {
@@ -231,7 +233,7 @@ export class MindmapView extends FileView {
                     new Notice("Error handling operation: " + e);
                     console.error("Operation Error:", e);
                 });
-                this.saveMapData();
+                this.debouncedSave();
             });
 
             const selectHandler = (arg: any) => {
@@ -253,10 +255,19 @@ export class MindmapView extends FileView {
 
             const expandHandler = (node: any) => {
                 console.log("[Mindmap] expandNode:", node);
+                this.debouncedSave();
             };
 
             setup("expandNode", expandHandler);
             setup("expandNodes", expandHandler);
+
+            const collapseHandler = (node: any) => {
+                this.debouncedSave();
+            }
+            setup("collapseNode", collapseHandler);
+            setup("unexpandNode", collapseHandler);
+            setup("collapseNodes", collapseHandler);
+            setup("unexpandNodes", collapseHandler);
 
         } catch (e) {
             console.error("Error during MindElixir init:", e);
