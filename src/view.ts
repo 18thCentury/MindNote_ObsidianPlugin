@@ -1,6 +1,5 @@
 import { FileView, WorkspaceLeaf, TFile, TFolder, normalizePath, Notice } from "obsidian";
 import MindElixir, { Options } from "mind-elixir";
-import { ZipManager } from "./zipManager";
 import { CompressedMindmapSettings } from "./main";
 
 export const VIEW_TYPE_MINDMAP = "compressed-mindmap-view";
@@ -11,16 +10,15 @@ function sanitizeFileName(name: string): string {
 
 export class MindmapView extends FileView {
     mindmap: any;
-    mnFile: TFile | null = null;
-    tempFolderPath: string = "";
-    zipManager: ZipManager;
+    mnFolder: TFolder | null = null;
+    folderPath: string = "";
     contentEl: HTMLElement;
     mdLeaf: WorkspaceLeaf | null = null;
     settings: CompressedMindmapSettings;
+    private isFolderMode: boolean = false;
 
     constructor(leaf: WorkspaceLeaf, settings: CompressedMindmapSettings) {
         super(leaf);
-        this.zipManager = new ZipManager(this.app.vault);
         this.contentEl = this.containerEl.children[1] as HTMLElement;
         this.settings = settings;
     }
@@ -51,7 +49,13 @@ export class MindmapView extends FileView {
     }
 
     getDisplayText() {
-        return this.file ? this.file.basename : "Mindmap";
+        if (this.mnFolder) {
+            return this.mnFolder.name.replace(/\.mn$/i, '');
+        }
+        if (this.file && this.file.name === 'map.mn' && this.file.parent?.name.endsWith('.mn')) {
+            return this.file.parent.name.replace(/\.mn$/i, '');
+        }
+        return this.file ? this.file.basename : "MindNote";
     }
 
     canAcceptExtension(extension: string) {
@@ -63,30 +67,48 @@ export class MindmapView extends FileView {
         const mindmapEl = this.contentEl.createDiv({ cls: "mindmap-container", attr: { id: "map" } });
         mindmapEl.style.width = "100%";
         mindmapEl.style.height = "100%";
-
-        this.addCommand({
-            id: 'save-mindnote',
-            name: 'Save MindNote',
-            hotkeys: [{ modifiers: ["Mod"], key: "s" }],
-            callback: async () => {
-                await this.saveCurrentMarkdownFile();
-                await this.compressToMnFile();
-                new Notice('MindNote saved successfully');
-            }
-        });
     }
 
     async onLoadFile(file: TFile) {
-        this.mnFile = file;
-        this.tempFolderPath = normalizePath(`${file.parent?.path}/${file.basename}.mn_data`);
+        console.log("[MindNote] onLoadFile called for:", file.path);
+        let folderPath: string;
 
-        await this.zipManager.extractToFolder(file, this.tempFolderPath);
+        if (file.name === "map.mn" && file.parent && file.parent.name.endsWith('.mn')) {
+            folderPath = file.parent.path;
+            console.log("[MindNote] Detected map.mn file, parent folder:", folderPath);
+        } else {
+            folderPath = file.path.replace(/\.mn$/, '');
+            console.log("[MindNote] Detected external .mn file, folder path:", folderPath);
+        }
 
-        const mapJsonPath = normalizePath(`${this.tempFolderPath}/map.json`);
+        const folder = this.app.vault.getAbstractFileByPath(folderPath);
+        console.log("[MindNote] Folder found:", folder);
+
+        if (!(folder instanceof TFolder)) {
+            new Notice("Failed to find MindNote folder");
+            return;
+        }
+
+        this.isFolderMode = false;
+        await this.loadFolderInternal(folder);
+    }
+
+    async loadFolder(folder: TFolder) {
+        console.log("[MindNote] loadFolder called for:", folder.name);
+        this.isFolderMode = true;
+        await this.loadFolderInternal(folder);
+    }
+
+    private async loadFolderInternal(folder: TFolder) {
+        console.log("[MindNote] loadFolderInternal called for:", folder.name);
+        this.mnFolder = folder;
+        this.folderPath = folder.path;
+
+        const mapFilePath = normalizePath(`${this.folderPath}/map.mn`);
         let data;
-        if (await this.app.vault.adapter.exists(mapJsonPath)) {
-            const mapJsonContent = await this.app.vault.adapter.read(mapJsonPath);
-            data = JSON.parse(mapJsonContent);
+        if (await this.app.vault.adapter.exists(mapFilePath)) {
+            const mapFileContent = await this.app.vault.adapter.read(mapFilePath);
+            data = JSON.parse(mapFileContent);
         } else {
             data = MindElixir.new("New Mindmap");
         }
@@ -111,7 +133,19 @@ export class MindmapView extends FileView {
             await this.ensureFileExists(data.nodeData.id, data.nodeData.topic);
         }
 
+        // Ensure md and img folders exist
+        const mdFolderPath = normalizePath(`${this.folderPath}/md`);
+        const imgFolderPath = normalizePath(`${this.folderPath}/img`);
+
+        if (!await this.app.vault.adapter.exists(mdFolderPath)) {
+            await this.app.vault.createFolder(mdFolderPath);
+        }
+        if (!await this.app.vault.adapter.exists(imgFolderPath)) {
+            await this.app.vault.createFolder(imgFolderPath);
+        }
+
         await this.initMindmap(data);
+        this.app.workspace.requestSaveLayout();
     }
 
 
@@ -231,26 +265,23 @@ export class MindmapView extends FileView {
     }
 
     async saveMapData() {
-        if (!this.mnFile || !this.mindmap) return;
+        if (!this.mnFolder || !this.mindmap) return;
 
         const data = this.mindmap.getData();
         delete data.theme;
         delete data.direction;
 
-        const mapJsonPath = normalizePath(`${this.tempFolderPath}/map.json`);
+        const mapFilePath = normalizePath(`${this.folderPath}/map.mn`);
 
-        if (!await this.app.vault.adapter.exists(this.tempFolderPath)) {
-            await this.app.vault.createFolder(this.tempFolderPath);
+        if (!await this.app.vault.adapter.exists(this.folderPath)) {
+            await this.app.vault.createFolder(this.folderPath);
         }
 
-        await this.app.vault.adapter.write(mapJsonPath, JSON.stringify(data, null, 2));
+        await this.app.vault.adapter.write(mapFilePath, JSON.stringify(data, null, 2));
     }
 
     async compressToMnFile() {
-        if (!this.mnFile || !this.mindmap) return;
-
         await this.saveMapData();
-        await this.zipManager.compressFromFolder(this.mnFile, this.tempFolderPath);
     }
 
     async handleOperation(operation: any) {
@@ -275,8 +306,8 @@ export class MindmapView extends FileView {
     async moveNodeFilesToTrashRecursive(node: any) {
         if (!node || !node.id) return;
 
-        const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
-        const trashFolder = normalizePath(`${this.tempFolderPath}/.session_trash`);
+        const mdFolder = normalizePath(`${this.folderPath}/md`);
+        const trashFolder = normalizePath(`${this.folderPath}/.session_trash`);
 
         if (!await this.app.vault.adapter.exists(trashFolder)) {
             await this.app.vault.createFolder(trashFolder);
@@ -303,14 +334,14 @@ export class MindmapView extends FileView {
     async ensureFileExists(nodeId: string, topic: string) {
         if (!nodeId) return;
 
-        const mdFolder = normalizePath(`${this.tempFolderPath}/md`);
+        const mdFolder = normalizePath(`${this.folderPath}/md`);
         const idPath = normalizePath(`${mdFolder}/${nodeId}.md`);
 
         if (!await this.app.vault.adapter.exists(mdFolder)) {
             await this.app.vault.createFolder(mdFolder);
         }
 
-        const trashPath = normalizePath(`${this.tempFolderPath}/.session_trash/${nodeId}.md`);
+        const trashPath = normalizePath(`${this.folderPath}/.session_trash/${nodeId}.md`);
 
         if (!await this.app.vault.adapter.exists(idPath)) {
             const trashFile = this.app.vault.getAbstractFileByPath(trashPath);
@@ -364,7 +395,7 @@ export class MindmapView extends FileView {
 
         await this.ensureFileExists(node.id, node.topic);
 
-        const filePath = normalizePath(`${this.tempFolderPath}/md/${node.id}.md`);
+        const filePath = normalizePath(`${this.folderPath}/md/${node.id}.md`);
         const file = this.app.vault.getAbstractFileByPath(filePath);
         if (file instanceof TFile) {
             let targetLeaf: WorkspaceLeaf | null = null;
@@ -430,45 +461,25 @@ export class MindmapView extends FileView {
     }
 
     async onUnloadFile(file: TFile) {
+        await this.cleanupMindmap();
+    }
+
+    private async cleanupMindmap() {
         await this.saveCurrentMarkdownFile();
         await this.compressToMnFile();
         await this.cleanupSessionTrash();
         await this.closeNodeFile();
-        if (this.tempFolderPath) {
-            await this.cleanupTempFolder(this.tempFolderPath);
-            this.tempFolderPath = "";
-        }
     }
 
     async onClose() {
-        await this.saveCurrentMarkdownFile();
-        await this.compressToMnFile();
-        await this.cleanupSessionTrash();
-        await this.closeNodeFile();
-        if (this.tempFolderPath) {
-            await this.cleanupTempFolder(this.tempFolderPath);
-        }
+        await this.cleanupMindmap();
         if (this.mindmap) {
             this.mindmap.destroy();
         }
     }
 
-    private async cleanupTempFolder(path: string) {
-        try {
-            if (await this.app.vault.adapter.exists(path)) {
-                // Ensure we only delete folders that look like our temp folders
-                if (path.endsWith('.mn_data')) {
-                    await this.app.vault.adapter.rmdir(path, true);
-                    console.log("[Mindmap] Cleaned up temp folder:", path);
-                }
-            }
-        } catch (e) {
-            console.error("[Mindmap] Failed to cleanup temp folder:", path, e);
-        }
-    }
-
     private async cleanupSessionTrash() {
-        const trashFolder = normalizePath(`${this.tempFolderPath}/.session_trash`);
+        const trashFolder = normalizePath(`${this.folderPath}/.session_trash`);
         try {
             if (await this.app.vault.adapter.exists(trashFolder)) {
                 await this.app.vault.adapter.rmdir(trashFolder, true);

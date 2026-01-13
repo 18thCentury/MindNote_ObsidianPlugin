@@ -1,10 +1,11 @@
 {
   "id": "obsidian-compressed-mindmap",
   "name": "Compressed Mindmap (.mn)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "0.15.0",
-  "description": "A mindmap plugin that stores data in compressed .mn files with synchronized .md files.",
+  "description": "A mindmap plugin that stores data in .mn folders with synchronized .md files.",
   "author": "Antigravity",
   "authorUrl": "https://github.com",
   "isDesktopOnly": false
 }
+

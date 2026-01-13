@@ -1,6 +1,5 @@
-import { Plugin, TFile, WorkspaceLeaf, Modal, TextComponent, ButtonComponent, normalizePath, PluginSettingTab, Setting, App } from "obsidian";
+import { Plugin, TFile, TFolder, WorkspaceLeaf, Modal, TextComponent, ButtonComponent, normalizePath, PluginSettingTab, Setting, App, TAbstractFile, Notice, Editor, MarkdownView } from "obsidian";
 import { MindmapView, VIEW_TYPE_MINDMAP } from "./view";
-import { ZipManager } from "./zipManager";
 import MindElixir from "mind-elixir";
 
 export interface CompressedMindmapSettings {
@@ -35,8 +34,6 @@ export default class CompressedMindmapPlugin extends Plugin {
     async onload() {
         await this.loadSettings();
 
-        const zipManager = new ZipManager(this.app.vault);
-
         this.registerView(
             VIEW_TYPE_MINDMAP,
             (leaf) => new MindmapView(leaf, this.settings)
@@ -45,14 +42,14 @@ export default class CompressedMindmapPlugin extends Plugin {
         this.registerExtensions(["mn"], VIEW_TYPE_MINDMAP);
 
         (this as any).addRibbonIcon("create-new", "Create New MindNote", () => {
-            this.promptForNewMindmap(zipManager);
+            this.promptForNewMindmap();
         });
 
         (this as any).addCommand({
             id: 'create-new-mindnote',
             name: 'Create New MindNote',
             callback: () => {
-                this.promptForNewMindmap(zipManager);
+                this.promptForNewMindmap();
             }
         });
 
@@ -60,6 +57,7 @@ export default class CompressedMindmapPlugin extends Plugin {
 
         this.registerEvent(
             this.app.workspace.on("file-menu", (menu, file) => {
+                console.log("[MindNote] file-menu triggered for:", file.name, "type:", file.constructor.name);
                 if (file instanceof TFile && file.extension === "mn") {
                     menu.addItem((item) => {
                         item
@@ -70,6 +68,34 @@ export default class CompressedMindmapPlugin extends Plugin {
                             });
                     });
                 }
+                if (file instanceof TFolder && file.name.endsWith('.mn')) {
+                    console.log("[MindNote] Adding folder menu item for:", file.name);
+                    menu.addItem((item) => {
+                        item
+                            .setTitle("Open as Mindmap")
+                            .setIcon("document")
+                            .onClick(async () => {
+                                const mapFile = this.app.vault.getAbstractFileByPath(`${file.path}/map.mn`);
+                                if (mapFile instanceof TFile) {
+                                    this.activateView(mapFile);
+                                } else {
+                                    new Notice("map.mn not found in folder");
+                                }
+                            });
+                    });
+                }
+            })
+        );
+
+        this.registerEvent(
+            (this.app.workspace as any).on("editor-paste", async (evt: ClipboardEvent, editor: Editor, view: MarkdownView) => {
+                await this.handlePaste(evt, editor, view);
+            })
+        );
+
+        this.registerEvent(
+            (this.app.workspace as any).on("editor-drop", async (evt: DragEvent, editor: Editor, view: MarkdownView) => {
+                await this.handleDrop(evt, editor, view);
             })
         );
     }
@@ -88,47 +114,162 @@ export default class CompressedMindmapPlugin extends Plugin {
         });
     }
 
-    async promptForNewMindmap(zipManager: ZipManager) {
+    async promptForNewMindmap() {
         new NewMindmapModal(this.app, async (name: string) => {
-            const fileName = name.endsWith('.mn') ? name : `${name}.mn`;
-            const fullPath = normalizePath(fileName);
+            const folderName = name.endsWith('.mn') ? name : `${name}.mn`;
+            const folderPath = normalizePath(folderName);
+
+            await this.app.vault.createFolder(folderPath);
+
+            const mdFolderPath = normalizePath(`${folderPath}/md`);
+            const imgFolderPath = normalizePath(`${folderPath}/img`);
+            await this.app.vault.createFolder(mdFolderPath);
+            await this.app.vault.createFolder(imgFolderPath);
 
             const defaultData = MindElixir.new(name);
-            await zipManager.createNewZip(fullPath, defaultData);
+            const mapFilePath = normalizePath(`${folderPath}/map.mn`);
+            await this.app.vault.create(mapFilePath, JSON.stringify(defaultData, null, 2));
 
-            const file = this.app.vault.getAbstractFileByPath(fullPath);
-            if (file instanceof TFile) {
-                this.activateView(file);
+            const mapFile = this.app.vault.getAbstractFileByPath(mapFilePath);
+            if (mapFile instanceof TFile) {
+                this.activateView(mapFile);
             }
         }).open();
     }
 
     async activateView(file: TFile) {
+        console.log("[MindNote] activateView called for:", file.path);
         const { workspace } = this.app;
 
         let leaf: WorkspaceLeaf | null = null;
         const leaves = workspace.getLeavesOfType(VIEW_TYPE_MINDMAP);
+        console.log("[MindNote] Existing leaves:", leaves.length);
 
         if (leaves.length > 0) {
             leaf = leaves[0];
+            console.log("[MindNote] Using existing leaf");
         } else {
             leaf = workspace.getLeaf(false);
-            if (leaf) {
-                await leaf.setViewState({
-                    type: VIEW_TYPE_MINDMAP,
-                    active: true,
-                });
-            }
+            console.log("[MindNote] Created new leaf:", leaf);
         }
 
-        if (leaf && leaf.view instanceof MindmapView) {
-            workspace.revealLeaf(leaf);
+        if (leaf) {
+            console.log("[MindNote] Opening file:", file.path);
             await leaf.openFile(file);
+            workspace.revealLeaf(leaf);
+        } else {
+            console.log("[MindNote] Failed to create leaf");
         }
     }
 
     onunload() {
         // Cleanup views if necessary
+    }
+
+    private isMindNoteContext(view: MarkdownView): boolean {
+        if (!view || !view.file) return false;
+        const file = view.file;
+        const parent = file.parent;
+        const grandparent = parent?.parent;
+
+        if (!parent || !grandparent) return false;
+
+        return parent.name === 'md' && grandparent.name.endsWith('.mn');
+    }
+
+    private async saveImage(file: File, view: MarkdownView): Promise<string> {
+        // We can safely assume view.file and its parents exist because checked in isMindNoteContext
+        if (!view.file || !view.file.parent || !view.file.parent.parent) {
+            throw new Error("Invalid MindNote context");
+        }
+
+        const mnFolder = view.file.parent.parent.path;
+        const imgFolder = normalizePath(`${mnFolder}/img`);
+
+        if (!(await this.app.vault.adapter.exists(imgFolder))) {
+            await this.app.vault.createFolder(imgFolder);
+        }
+
+        const arrayBuffer = await file.arrayBuffer();
+
+        let fileName = file.name;
+        // Basic sanitization
+        fileName = fileName.replace(/[\\/:*?"<>|]/g, '-');
+
+        let targetPath = normalizePath(`${imgFolder}/${fileName}`);
+
+        let counter = 1;
+        while (await this.app.vault.adapter.exists(targetPath)) {
+            const nameParts = fileName.split('.');
+            const ext = nameParts.pop();
+            const baseName = nameParts.join('.');
+            targetPath = normalizePath(`${imgFolder}/${baseName}_${counter}.${ext}`);
+            counter++;
+        }
+
+        await this.app.vault.createBinary(targetPath, arrayBuffer);
+
+        // Return path for link generation
+        return targetPath;
+    }
+
+    async handlePaste(evt: ClipboardEvent, editor: Editor, view: MarkdownView) {
+        if (!this.isMindNoteContext(view)) return;
+
+        const files = evt.clipboardData?.files;
+        if (!files || files.length === 0) return;
+
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            if (file.type.startsWith('image/')) {
+                evt.preventDefault();
+                const storedPath = await this.saveImage(file, view);
+
+                const tfile = this.app.vault.getAbstractFileByPath(storedPath);
+                if (tfile instanceof TFile && view.file) {
+                    const link = this.app.fileManager.generateMarkdownLink(tfile, view.file.path);
+                    editor.replaceSelection('!' + link);
+                }
+            }
+        }
+    }
+
+    async handleDrop(evt: DragEvent, editor: Editor, view: MarkdownView) {
+        if (!this.isMindNoteContext(view)) return;
+
+        const files = evt.dataTransfer?.files;
+        if (!files || files.length === 0) return;
+
+        // Only handle if it contains images
+        let hasImage = false;
+        for (let i = 0; i < files.length; i++) {
+            if (files[i].type.startsWith('image/')) {
+                hasImage = true;
+                break;
+            }
+        }
+
+        if (!hasImage) return;
+
+        // Verify we are dropping into the editor
+        // (The event is on workspace, but the view passed is the target)
+
+        evt.preventDefault();
+
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            if (file.type.startsWith('image/')) {
+                const storedPath = await this.saveImage(file, view);
+                const tfile = this.app.vault.getAbstractFileByPath(storedPath);
+                if (tfile instanceof TFile && view.file) {
+                    const link = this.app.fileManager.generateMarkdownLink(tfile, view.file.path);
+                    // Using replaceSelection at current cursor. 
+                    // Enhancing this to drop at coordinates is out of scope for now, 
+                    // drag and drop usually focuses editor where dropped anyway.
+                    editor.replaceSelection('!' + link);
+                }
+            }
+        }
     }
 }
 
