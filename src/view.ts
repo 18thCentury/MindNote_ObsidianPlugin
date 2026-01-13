@@ -128,7 +128,7 @@ export class MindmapView extends FileView {
                 let url = node.image.url;
                 const parts = url.split(/[/\\]/);
                 let filename = parts[parts.length - 1];
-                filename = filename.split('?')[0]; // Remove query params
+                filename = decodeURIComponent(filename.split('?')[0]); // Remove query params
 
                 const imgPath = normalizePath(`${this.folderPath}/img/${filename}`);
                 if (await this.app.vault.adapter.exists(imgPath)) {
@@ -304,7 +304,7 @@ export class MindmapView extends FileView {
             if (node.image && node.image.url) {
                 const parts = node.image.url.split(/[/\\]/);
                 let filename = parts[parts.length - 1];
-                filename = filename.split('?')[0];
+                filename = decodeURIComponent(filename.split('?')[0]);
                 node.image.url = `img/${filename}`;
             }
             if (node.children) {
@@ -364,6 +364,30 @@ export class MindmapView extends FileView {
                 await this.app.vault.adapter.remove(trashPath);
             }
             await this.app.vault.rename(file, trashPath);
+        }
+
+        // Move Image to Trash
+        // Move Image to Trash
+        if (node.image && node.image.url) {
+            const parts = node.image.url.split(/[/\\]/);
+            let filename = parts[parts.length - 1];
+            filename = decodeURIComponent(filename.split('?')[0]);
+
+            const imgPath = normalizePath(`${this.folderPath}/img/${filename}`);
+            const trashImgPath = normalizePath(`${trashFolder}/${filename}`);
+
+            console.log("[Mindmap] Attempting delete image:", imgPath);
+
+            const imgFile = this.app.vault.getAbstractFileByPath(imgPath);
+            if (imgFile instanceof TFile) {
+                if (await this.app.vault.adapter.exists(trashImgPath)) {
+                    await this.app.vault.adapter.remove(trashImgPath);
+                }
+                await this.app.vault.rename(imgFile, trashImgPath);
+                console.log("[Mindmap] Image moved to trash:", trashImgPath);
+            } else {
+                console.warn("[Mindmap] Image file not found:", imgPath);
+            }
         }
 
         if (node.children && node.children.length > 0) {
