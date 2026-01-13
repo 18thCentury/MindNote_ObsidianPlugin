@@ -2981,6 +2981,79 @@ var MindmapView = class extends import_obsidian.FileView {
     __publicField(this, "settings");
     __publicField(this, "isFolderMode", false);
     __publicField(this, "debouncedSave");
+    // --- Image Drop Handling ---
+    __publicField(this, "handleDragOver", (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    });
+    __publicField(this, "handleDrop", async (e) => {
+      var _a, _b, _c;
+      e.preventDefault();
+      if (!((_b = (_a = e.dataTransfer) == null ? void 0 : _a.files) == null ? void 0 : _b.length)) return;
+      const file = e.dataTransfer.files[0];
+      if (!file.type.startsWith("image/")) return;
+      const target = e.target;
+      const nodeEl = target.closest("me-tpc") || target.closest("me-root");
+      if (!nodeEl) {
+        new import_obsidian.Notice("Please drop image on a node");
+        return;
+      }
+      let nodeId = nodeEl.getAttribute("data-nodeid");
+      if (!nodeId) nodeId = ((_c = nodeEl.parentElement) == null ? void 0 : _c.getAttribute("data-nodeid")) || null;
+      if (nodeEl.tagName.toLowerCase() === "me-root") {
+        nodeId = "root";
+        if (this.mindmap.getData().nodeData.id) nodeId = this.mindmap.getData().nodeData.id;
+      }
+      if (!nodeId) {
+        if (this.mindmap.nodes && nodeEl.parentElement) {
+        }
+        console.warn("Could not determine target node ID from DOM:", nodeEl);
+        new import_obsidian.Notice("Could not determine target node.");
+        return;
+      }
+      const arrayBuffer = await file.arrayBuffer();
+      const extension = file.type.split("/")[1] || "png";
+      const filename = `${Date.now()}_${Math.random().toString(36).substr(2, 5)}.${extension}`;
+      const imgPath = (0, import_obsidian.normalizePath)(`${this.folderPath}/img/${filename}`);
+      await this.app.vault.createBinary(imgPath, arrayBuffer);
+      const tFile = this.app.vault.getAbstractFileByPath(imgPath);
+      if (!(tFile instanceof import_obsidian.TFile)) return;
+      const resourcePath = this.app.vault.adapter.getResourcePath(imgPath);
+      const img = new Image();
+      img.src = resourcePath;
+      img.onload = () => {
+        let width = img.width;
+        let height = img.height;
+        const MAX_WIDTH = 200;
+        if (width > MAX_WIDTH) {
+          height = height * MAX_WIDTH / width;
+          width = MAX_WIDTH;
+        }
+        this.mindmap.addChild(nodeEl, {
+          topic: "Image",
+          image: {
+            url: resourcePath,
+            width,
+            height
+          }
+        });
+      };
+    });
+    __publicField(this, "handleBeginEdit", (node) => {
+      if (node.image) {
+        this.showImagePreview(node.image.url);
+        return false;
+      }
+      return true;
+    });
+    __publicField(this, "handleDblClick", (e) => {
+      const target = e.target;
+      if (target.tagName !== "IMG") return;
+      if (!target.closest("me-tpc")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.showImagePreview(target.src);
+    });
     this.contentEl = this.containerEl.children[1];
     this.settings = settings;
     this.debouncedSave = (0, import_obsidian.debounce)(this.saveMapData.bind(this), 500, true);
@@ -3021,6 +3094,9 @@ var MindmapView = class extends import_obsidian.FileView {
     const mindmapEl = this.contentEl.createDiv({ cls: "mindmap-container", attr: { id: "map" } });
     mindmapEl.style.width = "100%";
     mindmapEl.style.height = "100%";
+    this.contentEl.addEventListener("dragover", this.handleDragOver);
+    this.contentEl.addEventListener("drop", this.handleDrop);
+    this.contentEl.addEventListener("dblclick", this.handleDblClick);
   }
   async onLoadFile(file) {
     console.log("[MindNote] onLoadFile called for:", file.path);
@@ -3061,6 +3137,16 @@ var MindmapView = class extends import_obsidian.FileView {
     const bootstrap = async (node) => {
       if (node.id) {
         await this.ensureFileExists(node.id, node.topic);
+      }
+      if (node.image && node.image.url) {
+        let url = node.image.url;
+        const parts = url.split(/[/\\]/);
+        let filename = parts[parts.length - 1];
+        filename = filename.split("?")[0];
+        const imgPath = (0, import_obsidian.normalizePath)(`${this.folderPath}/img/${filename}`);
+        if (await this.app.vault.adapter.exists(imgPath)) {
+          node.image.url = this.app.vault.adapter.getResourcePath(imgPath);
+        }
       }
       if (node.children) {
         for (const child of node.children) {
@@ -3141,7 +3227,10 @@ var MindmapView = class extends import_obsidian.FileView {
       toolBar: true,
       keypress: true,
       theme: this.getCustomTheme(),
-      allowUndo: true
+      allowUndo: true,
+      before: {
+        beginEdit: this.handleBeginEdit
+      }
     };
     try {
       this.mindmap = new B(options);
@@ -3190,9 +3279,21 @@ var MindmapView = class extends import_obsidian.FileView {
   }
   async saveMapData() {
     if (!this.mnFolder || !this.mindmap) return;
-    const data = this.mindmap.getData();
+    const data = JSON.parse(JSON.stringify(this.mindmap.getData()));
     delete data.theme;
     delete data.direction;
+    const sanitizeNode = (node) => {
+      if (node.image && node.image.url) {
+        const parts = node.image.url.split(/[/\\]/);
+        let filename = parts[parts.length - 1];
+        filename = filename.split("?")[0];
+        node.image.url = `img/${filename}`;
+      }
+      if (node.children) {
+        node.children.forEach(sanitizeNode);
+      }
+    };
+    if (data.nodeData) sanitizeNode(data.nodeData);
     const mapFilePath = (0, import_obsidian.normalizePath)(`${this.folderPath}/map.mn`);
     if (!await this.app.vault.adapter.exists(this.folderPath)) {
       await this.app.vault.createFolder(this.folderPath);
@@ -3341,6 +3442,9 @@ var MindmapView = class extends import_obsidian.FileView {
     if (this.mindmap) {
       this.mindmap.destroy();
     }
+    this.contentEl.removeEventListener("dragover", this.handleDragOver);
+    this.contentEl.removeEventListener("drop", this.handleDrop);
+    this.contentEl.removeEventListener("dblclick", this.handleDblClick);
   }
   async cleanupSessionTrash() {
     const trashFolder = (0, import_obsidian.normalizePath)(`${this.folderPath}/.session_trash`);
@@ -3352,6 +3456,60 @@ var MindmapView = class extends import_obsidian.FileView {
     } catch (e) {
       console.error("[Mindmap] Failed to cleanup session trash:", trashFolder, e);
     }
+  }
+  showImagePreview(url) {
+    if (!url) return;
+    const overlay = document.createElement("div");
+    overlay.addClass("mindmap-image-preview-overlay");
+    const closeBtn = overlay.createDiv("preview-close-btn");
+    closeBtn.innerHTML = "&#10005;";
+    closeBtn.onclick = () => {
+      overlay.remove();
+    };
+    const imgContainer = overlay.createDiv("preview-img-container");
+    const img = imgContainer.createEl("img");
+    img.src = url;
+    let scale = 1;
+    let pPanning = false;
+    let pStartX = 0;
+    let pStartY = 0;
+    let pX = 0;
+    let pY = 0;
+    const updateTransform = () => {
+      img.style.transform = `translate(${pX}px, ${pY}px) scale(${scale})`;
+    };
+    img.ondblclick = (e) => {
+      e.stopPropagation();
+      scale = 1;
+      pX = 0;
+      pY = 0;
+      updateTransform();
+    };
+    overlay.onwheel = (e) => {
+      e.preventDefault();
+      const delta = e.deltaY > 0 ? 0.9 : 1.1;
+      scale *= delta;
+      updateTransform();
+    };
+    img.onmousedown = (e) => {
+      e.preventDefault();
+      pPanning = true;
+      pStartX = e.clientX - pX;
+      pStartY = e.clientY - pY;
+      img.style.cursor = "grabbing";
+    };
+    overlay.onmouseup = () => {
+      pPanning = false;
+      img.style.cursor = "grab";
+    };
+    overlay.onmousemove = (e) => {
+      if (!pPanning) return;
+      e.preventDefault();
+      pX = e.clientX - pStartX;
+      pY = e.clientY - pStartY;
+      updateTransform();
+    };
+    document.body.appendChild(overlay);
   }
 };
 

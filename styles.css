@@ -293,7 +293,8 @@
 }
 
 .map-container me-tpc>a,
-.map-container me-tpc>iframe {
+.map-container me-tpc>iframe,
+.map-container me-tpc>img {
     pointer-events: auto
 }
 
@@ -590,4 +591,54 @@
 .mindmap-note-editor .view-header-title-container,
 .mindmap-note-editor .inline-title {
     display: none !important;
+}
+
+/* Image Preview Overlay */
+.mindmap-image-preview-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(0, 0, 0, 0.85);
+    z-index: 2000;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    overflow: hidden;
+}
+
+.mindmap-image-preview-overlay .preview-close-btn {
+    position: absolute;
+    top: 20px;
+    right: 30px;
+    font-size: 30px;
+    color: white;
+    cursor: pointer;
+    z-index: 2001;
+    opacity: 0.8;
+}
+
+.mindmap-image-preview-overlay .preview-close-btn:hover {
+    opacity: 1;
+}
+
+.mindmap-image-preview-overlay .preview-img-container {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+.mindmap-image-preview-overlay img {
+    max-width: 90vw;
+    max-height: 90vh;
+    object-fit: contain;
+    cursor: grab;
+    transition: transform 0.05s linear;
+}
+
+.mindmap-image-preview-overlay img:active {
+    cursor: grabbing;
 }

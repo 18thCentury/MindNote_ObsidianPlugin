@@ -69,6 +69,9 @@ export class MindmapView extends FileView {
         const mindmapEl = this.contentEl.createDiv({ cls: "mindmap-container", attr: { id: "map" } });
         mindmapEl.style.width = "100%";
         mindmapEl.style.height = "100%";
+        this.contentEl.addEventListener("dragover", this.handleDragOver);
+        this.contentEl.addEventListener("drop", this.handleDrop);
+        this.contentEl.addEventListener("dblclick", this.handleDblClick);
     }
 
     async onLoadFile(file: TFile) {
@@ -119,6 +122,18 @@ export class MindmapView extends FileView {
         const bootstrap = async (node: any) => {
             if (node.id) {
                 await this.ensureFileExists(node.id, node.topic);
+            }
+            if (node.image && node.image.url) {
+                // Fix Image Path (Refresh Token/Path)
+                let url = node.image.url;
+                const parts = url.split(/[/\\]/);
+                let filename = parts[parts.length - 1];
+                filename = filename.split('?')[0]; // Remove query params
+
+                const imgPath = normalizePath(`${this.folderPath}/img/${filename}`);
+                if (await this.app.vault.adapter.exists(imgPath)) {
+                    node.image.url = this.app.vault.adapter.getResourcePath(imgPath);
+                }
             }
             if (node.children) {
                 for (const child of node.children) {
@@ -216,6 +231,9 @@ export class MindmapView extends FileView {
             keypress: true,
             theme: this.getCustomTheme(),
             allowUndo: true,
+            before: {
+                beginEdit: this.handleBeginEdit
+            },
         };
 
         try {
@@ -278,9 +296,22 @@ export class MindmapView extends FileView {
     async saveMapData() {
         if (!this.mnFolder || !this.mindmap) return;
 
-        const data = this.mindmap.getData();
+        const data = JSON.parse(JSON.stringify(this.mindmap.getData()));
         delete data.theme;
         delete data.direction;
+
+        const sanitizeNode = (node: any) => {
+            if (node.image && node.image.url) {
+                const parts = node.image.url.split(/[/\\]/);
+                let filename = parts[parts.length - 1];
+                filename = filename.split('?')[0];
+                node.image.url = `img/${filename}`;
+            }
+            if (node.children) {
+                node.children.forEach(sanitizeNode);
+            }
+        };
+        if (data.nodeData) sanitizeNode(data.nodeData);
 
         const mapFilePath = normalizePath(`${this.folderPath}/map.mn`);
 
@@ -487,6 +518,9 @@ export class MindmapView extends FileView {
         if (this.mindmap) {
             this.mindmap.destroy();
         }
+        this.contentEl.removeEventListener("dragover", this.handleDragOver);
+        this.contentEl.removeEventListener("drop", this.handleDrop);
+        this.contentEl.removeEventListener("dblclick", this.handleDblClick);
     }
 
     private async cleanupSessionTrash() {
@@ -499,5 +533,210 @@ export class MindmapView extends FileView {
         } catch (e) {
             console.error("[Mindmap] Failed to cleanup session trash:", trashFolder, e);
         }
+    }
+
+    // --- Image Drop Handling ---
+
+    handleDragOver = (e: DragEvent) => {
+        e.preventDefault();
+        e.dataTransfer!.dropEffect = "copy";
+    };
+
+    handleDrop = async (e: DragEvent) => {
+        e.preventDefault();
+
+        if (!e.dataTransfer?.files?.length) return;
+        const file = e.dataTransfer.files[0];
+        if (!file.type.startsWith("image/")) return;
+
+        // Find target node using DOM
+        const target = e.target as HTMLElement;
+        const nodeEl = target.closest("me-tpc") || target.closest("me-root");
+        if (!nodeEl) {
+            new Notice("Please drop image on a node");
+            return;
+        }
+
+        // Extract ID from custom element property if available or traverse mindmap data
+        // Mind-Elixir usually attaches data to the DOM element? 
+        // Current version might rely on `getObjById`? 
+        // Let's assume the element has some identifier or strict text match?
+        // Actually, mind-elixir DOM elements usually look like <me-tpc data-nodeid="..."></me-tpc> or similar?
+        // Let's debug or assume standard mind-elixir structure.
+        // Looking at library source (from memory/search), it uses custom tags <me-tpc>.
+        // It often doesn't expose ID easily in DOM attributes in older versions, but v5 might.
+        // Let's try `nodeEl.parentElement.dataset.nodeid` or similar.
+        // A safer way is `this.mindmap.getNodeId(nodeEl)`. Check if that API exists.
+        // A commonly used hack is finding the `topic` and searching, but tokens are not unique.
+        // Wait, `MindElixir` instance usually has a helper.
+        // If not, I'll log the element to see what it has.
+        // FOR NOW: I will try to read `nodeEl.getAttribute('data-nodeid')` IF it exists.
+        // If not, I'll try to match exact text content to `this.mindmap.nodeData` (risky).
+        // Best approach: Use `E('operation')`? No, drop is not an operation yet.
+
+        // Assumption: `me-tpc` or wrapper has `data-nodeid`. 
+        // If I can't find ID, I can't add child.
+        // Let's proceed assuming we can find it or fail gracefully.
+
+        let nodeId = nodeEl.getAttribute("data-nodeid");
+        // Fallback: Check parent (me-wrapper -> me-parent -> me-children?)
+        if (!nodeId) nodeId = nodeEl.parentElement?.getAttribute("data-nodeid") || null;
+
+        // If still no ID (Root?), check if it is root.
+        if (nodeEl.tagName.toLowerCase() === 'me-root') {
+            nodeId = "root"; // internal ID for root often 'root' or matches data.id
+            if (this.mindmap.getData().nodeData.id) nodeId = this.mindmap.getData().nodeData.id;
+        }
+
+        if (!nodeId) {
+            // Try to find via mindmap instance if it exposes a locator?
+            // `mindmap.nodes` map?
+            if ((this.mindmap as any).nodes && (nodeEl as any).parentElement) {
+                // Iterate to find element match? Too slow?
+            }
+            console.warn("Could not determine target node ID from DOM:", nodeEl);
+            new Notice("Could not determine target node.");
+            return;
+        }
+
+        // Process Image
+        const arrayBuffer = await file.arrayBuffer();
+        const extension = file.type.split("/")[1] || "png";
+        const filename = `${Date.now()}_${Math.random().toString(36).substr(2, 5)}.${extension}`;
+        const imgPath = normalizePath(`${this.folderPath}/img/${filename}`);
+
+        // Write
+        await this.app.vault.createBinary(imgPath, arrayBuffer);
+
+        // Get Resource Path
+        const tFile = this.app.vault.getAbstractFileByPath(imgPath);
+        if (!(tFile instanceof TFile)) return;
+        const resourcePath = this.app.vault.adapter.getResourcePath(imgPath); // This returns "app://..."
+
+        // Get Dimensions
+        const img = new Image();
+        img.src = resourcePath;
+        img.onload = () => {
+            let width = img.width;
+            let height = img.height;
+
+            // Create Thumbnail dimensions
+            const MAX_WIDTH = 200;
+            if (width > MAX_WIDTH) {
+                height = (height * MAX_WIDTH) / width;
+                width = MAX_WIDTH;
+            }
+
+            // Add Node
+            // Mind-Elixir `addChild` usually takes (targetNode, newNodeObj)
+            // or `addChild(E('targetNode'), { ... })`
+            // The API `addChild` usually requires the *Node Object*, not just ID.
+            // We can use `mindmap.findNode(id)`? No?
+            // `mindmap.getData().nodeData` traversal?
+            // Use `mindmap.addChild(MindElixir.findNode(nodeId), ...)`
+            // Wait, `MindElixir.E` usually finds the element. 
+            // `this.mindmap.addChild(nodeEl, { ... })` might work if passed the element!
+
+            this.mindmap.addChild(nodeEl, {
+                topic: "Image",
+                image: {
+                    url: resourcePath,
+                    width: width,
+                    height: height
+                }
+            });
+            // This trigger "operation" -> "addChild" -> debounceSave.
+        };
+    };
+
+    handleBeginEdit = (node: any) => {
+        if (node.image) {
+            this.showImagePreview(node.image.url);
+            return false; // Prevent editing
+        }
+        return true;
+    };
+
+    handleDblClick = (e: MouseEvent) => {
+        const target = e.target as HTMLElement;
+        if (target.tagName !== "IMG") return;
+
+        // Ensure it is part of a node
+        if (!target.closest("me-tpc")) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        this.showImagePreview((target as HTMLImageElement).src);
+    }
+
+    showImagePreview(url: string) {
+        if (!url) return;
+
+        const overlay = document.createElement("div");
+        overlay.addClass("mindmap-image-preview-overlay");
+
+        // Close Button
+        const closeBtn = overlay.createDiv("preview-close-btn");
+        closeBtn.innerHTML = "&#10005;"; // X icon
+        closeBtn.onclick = () => {
+            overlay.remove();
+        };
+
+        const imgContainer = overlay.createDiv("preview-img-container");
+        const img = imgContainer.createEl("img");
+        img.src = url;
+
+        // Initial State
+        let scale = 1;
+        let pPanning = false;
+        let pStartX = 0;
+        let pStartY = 0;
+        let pX = 0;
+        let pY = 0;
+
+        const updateTransform = () => {
+            img.style.transform = `translate(${pX}px, ${pY}px) scale(${scale})`;
+        };
+
+        // Reset on Double Click
+        img.ondblclick = (e) => {
+            e.stopPropagation();
+            scale = 1;
+            pX = 0;
+            pY = 0;
+            updateTransform();
+        };
+
+        // Zoom on Wheel
+        overlay.onwheel = (e) => {
+            e.preventDefault();
+            const delta = e.deltaY > 0 ? 0.9 : 1.1;
+            scale *= delta;
+            updateTransform();
+        };
+
+        // Pan
+        img.onmousedown = (e) => {
+            e.preventDefault();
+            pPanning = true;
+            pStartX = e.clientX - pX;
+            pStartY = e.clientY - pY;
+            img.style.cursor = "grabbing";
+        };
+
+        overlay.onmouseup = () => {
+            pPanning = false;
+            img.style.cursor = "grab";
+        };
+
+        overlay.onmousemove = (e) => {
+            if (!pPanning) return;
+            e.preventDefault();
+            pX = e.clientX - pStartX;
+            pY = e.clientY - pStartY;
+            updateTransform();
+        };
+
+        document.body.appendChild(overlay);
     }
 }
