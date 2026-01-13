@@ -3336,24 +3336,6 @@ var MindmapView = class extends import_obsidian.FileView {
       }
       await this.app.vault.rename(file, trashPath);
     }
-    if (node.image && node.image.url) {
-      const parts = node.image.url.split(/[/\\]/);
-      let filename = parts[parts.length - 1];
-      filename = decodeURIComponent(filename.split("?")[0]);
-      const imgPath = (0, import_obsidian.normalizePath)(`${this.folderPath}/img/${filename}`);
-      const trashImgPath = (0, import_obsidian.normalizePath)(`${trashFolder}/${filename}`);
-      console.log("[Mindmap] Attempting delete image:", imgPath);
-      const imgFile = this.app.vault.getAbstractFileByPath(imgPath);
-      if (imgFile instanceof import_obsidian.TFile) {
-        if (await this.app.vault.adapter.exists(trashImgPath)) {
-          await this.app.vault.adapter.remove(trashImgPath);
-        }
-        await this.app.vault.rename(imgFile, trashImgPath);
-        console.log("[Mindmap] Image moved to trash:", trashImgPath);
-      } else {
-        console.warn("[Mindmap] Image file not found:", imgPath);
-      }
-    }
     if (node.children && node.children.length > 0) {
       for (const child of node.children) {
         await this.moveNodeFilesToTrashRecursive(child);
@@ -3452,8 +3434,77 @@ var MindmapView = class extends import_obsidian.FileView {
   async cleanupMindmap() {
     await this.saveCurrentMarkdownFile();
     await this.compressToMnFile();
+    await this.vacuumUnusedImages();
     await this.cleanupSessionTrash();
     await this.closeNodeFile();
+  }
+  async vacuumUnusedImages() {
+    if (!this.mnFolder || !this.mindmap) return;
+    console.log("[Mindmap] Starting Image Garbage Collection...");
+    const imgFolderPath = (0, import_obsidian.normalizePath)(`${this.folderPath}/img`);
+    const mdFolderPath = (0, import_obsidian.normalizePath)(`${this.folderPath}/md`);
+    const trashFolder = (0, import_obsidian.normalizePath)(`${this.folderPath}/.session_trash`);
+    if (!await this.app.vault.adapter.exists(imgFolderPath)) return;
+    const usedImages = /* @__PURE__ */ new Set();
+    const traverse = (node) => {
+      if (node.image && node.image.url) {
+        const parts = node.image.url.split(/[/\\]/);
+        let filename = parts[parts.length - 1];
+        filename = decodeURIComponent(filename.split("?")[0]);
+        usedImages.add(filename);
+      }
+      if (node.children) {
+        node.children.forEach(traverse);
+      }
+    };
+    const data = this.mindmap.getData();
+    if (data.nodeData) traverse(data.nodeData);
+    if (await this.app.vault.adapter.exists(mdFolderPath)) {
+      const mdFolder = this.app.vault.getAbstractFileByPath(mdFolderPath);
+      if (mdFolder instanceof import_obsidian.TFolder) {
+        for (const file of mdFolder.children) {
+          if (file instanceof import_obsidian.TFile && file.extension === "md") {
+            const cache = this.app.metadataCache.getFileCache(file);
+            if (cache) {
+              if (cache.embeds) {
+                for (const embed of cache.embeds) {
+                  const linkPath = embed.link;
+                  const parts = linkPath.split(/[/\\]/);
+                  const filename = parts[parts.length - 1];
+                  usedImages.add(filename);
+                }
+              }
+              if (cache.links) {
+                for (const link of cache.links) {
+                  const parts = link.link.split(/[/\\]/);
+                  const filename = parts[parts.length - 1];
+                  usedImages.add(filename);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    console.log("[Mindmap] Used Images Whitelist:", usedImages);
+    const imgFolder = this.app.vault.getAbstractFileByPath(imgFolderPath);
+    if (imgFolder instanceof import_obsidian.TFolder) {
+      for (const file of imgFolder.children) {
+        if (file instanceof import_obsidian.TFile) {
+          if (!usedImages.has(file.name)) {
+            console.log("[Mindmap] Garbage Collecting Orphan Image:", file.name);
+            if (!await this.app.vault.adapter.exists(trashFolder)) {
+              await this.app.vault.createFolder(trashFolder);
+            }
+            const trashPath = (0, import_obsidian.normalizePath)(`${trashFolder}/${file.name}`);
+            if (await this.app.vault.adapter.exists(trashPath)) {
+              await this.app.vault.adapter.remove(trashPath);
+            }
+            await this.app.vault.rename(file, trashPath);
+          }
+        }
+      }
+    }
   }
   async onClose() {
     await this.cleanupMindmap();

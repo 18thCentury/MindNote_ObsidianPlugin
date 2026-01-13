@@ -366,29 +366,7 @@ export class MindmapView extends FileView {
             await this.app.vault.rename(file, trashPath);
         }
 
-        // Move Image to Trash
-        // Move Image to Trash
-        if (node.image && node.image.url) {
-            const parts = node.image.url.split(/[/\\]/);
-            let filename = parts[parts.length - 1];
-            filename = decodeURIComponent(filename.split('?')[0]);
-
-            const imgPath = normalizePath(`${this.folderPath}/img/${filename}`);
-            const trashImgPath = normalizePath(`${trashFolder}/${filename}`);
-
-            console.log("[Mindmap] Attempting delete image:", imgPath);
-
-            const imgFile = this.app.vault.getAbstractFileByPath(imgPath);
-            if (imgFile instanceof TFile) {
-                if (await this.app.vault.adapter.exists(trashImgPath)) {
-                    await this.app.vault.adapter.remove(trashImgPath);
-                }
-                await this.app.vault.rename(imgFile, trashImgPath);
-                console.log("[Mindmap] Image moved to trash:", trashImgPath);
-            } else {
-                console.warn("[Mindmap] Image file not found:", imgPath);
-            }
-        }
+        // Image deletion is now handled by vacuumUnusedImages() during cleanup
 
         if (node.children && node.children.length > 0) {
             for (const child of node.children) {
@@ -533,8 +511,91 @@ export class MindmapView extends FileView {
     private async cleanupMindmap() {
         await this.saveCurrentMarkdownFile();
         await this.compressToMnFile();
+        await this.vacuumUnusedImages();
         await this.cleanupSessionTrash();
         await this.closeNodeFile();
+    }
+
+    async vacuumUnusedImages() {
+        if (!this.mnFolder || !this.mindmap) return;
+        console.log("[Mindmap] Starting Image Garbage Collection...");
+
+        const imgFolderPath = normalizePath(`${this.folderPath}/img`);
+        const mdFolderPath = normalizePath(`${this.folderPath}/md`);
+        const trashFolder = normalizePath(`${this.folderPath}/.session_trash`);
+
+        if (!await this.app.vault.adapter.exists(imgFolderPath)) return;
+
+        // 1. Collect Whitelist (Used Images)
+        const usedImages = new Set<string>();
+
+        // 1a. From Mindmap Nodes
+        const traverse = (node: any) => {
+            if (node.image && node.image.url) {
+                const parts = node.image.url.split(/[/\\]/);
+                let filename = parts[parts.length - 1];
+                filename = decodeURIComponent(filename.split('?')[0]);
+                usedImages.add(filename);
+            }
+            if (node.children) {
+                node.children.forEach(traverse);
+            }
+        };
+        const data = this.mindmap.getData();
+        if (data.nodeData) traverse(data.nodeData);
+
+        // 1b. From Markdown Files
+        if (await this.app.vault.adapter.exists(mdFolderPath)) {
+            const mdFolder = this.app.vault.getAbstractFileByPath(mdFolderPath);
+            if (mdFolder instanceof TFolder) {
+                for (const file of mdFolder.children) {
+                    if (file instanceof TFile && file.extension === 'md') {
+                        const cache = this.app.metadataCache.getFileCache(file);
+                        if (cache) {
+                            if (cache.embeds) {
+                                for (const embed of cache.embeds) {
+                                    const linkPath = embed.link;
+                                    const parts = linkPath.split(/[/\\]/);
+                                    const filename = parts[parts.length - 1];
+                                    usedImages.add(filename);
+                                }
+                            }
+                            if (cache.links) {
+                                for (const link of cache.links) {
+                                    const parts = link.link.split(/[/\\]/);
+                                    const filename = parts[parts.length - 1];
+                                    usedImages.add(filename);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        console.log("[Mindmap] Used Images Whitelist:", usedImages);
+
+        // 2. Scan & Delete Orphans
+        const imgFolder = this.app.vault.getAbstractFileByPath(imgFolderPath);
+        if (imgFolder instanceof TFolder) {
+            for (const file of imgFolder.children) {
+                if (file instanceof TFile) {
+                    if (!usedImages.has(file.name)) {
+                        console.log("[Mindmap] Garbage Collecting Orphan Image:", file.name);
+
+                        if (!await this.app.vault.adapter.exists(trashFolder)) {
+                            await this.app.vault.createFolder(trashFolder);
+                        }
+                        const trashPath = normalizePath(`${trashFolder}/${file.name}`);
+
+                        if (await this.app.vault.adapter.exists(trashPath)) {
+                            await this.app.vault.adapter.remove(trashPath);
+                        }
+                        await this.app.vault.rename(file, trashPath);
+                    }
+                }
+            }
+        }
     }
 
     async onClose() {
